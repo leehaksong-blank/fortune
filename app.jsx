@@ -1,5 +1,5 @@
 /* ============================================================================
- * 운명 파노라마 v1.2 — 사주 8자 엔진 & 일간·월지 기산점 후보군 연동
+ * 운명 파노라마 v1.3 — 시간점(입춘) 기준 60년 24절기(2.5년/칸) 연동
  * - 1차 만세력 엔진: 태양 황경(Meeus 근사) 기반 12절기 입절, 진태양시(-30분), 야자시,
  *   4주 8자, 십신, 오행 분포, 10년 대운(순행/역행), 세운, 월운, 지지 충 판별
  * - 인물 DB: localStorage 저장/불러오기/수정/삭제 + JSON 내보내기/가져오기
@@ -116,6 +116,91 @@ function getYearSolarTermsKST(year) {
   ];
   return list;
 }
+
+// KST 기준 특정 연도의 입춘 날짜 (YYYY-MM-DD)
+function getIpchunDateKST(year) {
+  const ipchunUtc = findSolarTermUTC(year, 315, 2, 4);
+  const kst = new Date(ipchunUtc + 9 * 3600 * 1000);
+  const y = kst.getUTCFullYear();
+  const m = String(kst.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(kst.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+// 특정 양력 날짜(YYYY-MM-DD, 정오 KST 기준)의 실제 사주 연도 및 절기월 인덱스(0=인월 ~ 11=축월)
+function getSolarContextForDate(dateStr) {
+  const fallback = { sajuYear: 2026, monthIdx: 0, termName: '입춘' };
+  if (!dateStr || typeof dateStr !== 'string') return fallback;
+  const parts = dateStr.split('-').map(Number);
+  if (parts.length !== 3 || parts.some((v) => !Number.isFinite(v))) return fallback;
+  const [y, m, d] = parts;
+  const kstMs = Date.UTC(y, m - 1, d, 12, 0, 0);
+  const utcMs = kstMs - 9 * 3600 * 1000;
+
+  const ipchunUtc = findSolarTermUTC(y, 315, 2, 4);
+  const sajuYear = utcMs < ipchunUtc ? y - 1 : y;
+
+  const allTerms = [
+    ...getYearSolarTermsKST(y - 1),
+    ...getYearSolarTermsKST(y),
+    ...getYearSolarTermsKST(y + 1),
+  ].sort((a, b) => a.utc - b.utc);
+
+  let currTerm = allTerms[0];
+  for (let i = 0; i < allTerms.length; i++) {
+    if (allTerms[i].utc <= utcMs) currTerm = allTerms[i];
+    else break;
+  }
+  return { sajuYear, monthIdx: currTerm.idx, termName: currTerm.name };
+}
+
+function getTodayDateStr() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+// 안전한 로컬 날짜 더하기 (CycleEngine 미로드 폴백용)
+function fallbackAddMonths(dateStr, deltaMonths) {
+  const [y, m, d] = (dateStr || '2000-02-04').split('-').map(Number);
+  const intM = Math.floor(deltaMonths);
+  const total = (y * 12 + (m - 1)) + intM;
+  const ny = Math.floor(total / 12);
+  const nm = ((total % 12) + 12) % 12 + 1;
+  const maxD = new Date(Date.UTC(ny, nm, 0)).getUTCDate();
+  const nd = Math.min(d || 1, maxD);
+  return `${String(ny).padStart(4, '0')}-${String(nm).padStart(2, '0')}-${String(nd).padStart(2, '0')}`;
+}
+
+// 24절기 계절별 버튼 스타일
+const TERM24_SEASON_STYLE = {
+  spring: {
+    active: 'bg-emerald-500/80 border-emerald-300 text-slate-950 ring-1 ring-emerald-200',
+    idle: 'bg-emerald-950/45 border-emerald-500/25 text-emerald-100/85 hover:bg-emerald-800/60',
+    badge: 'bg-emerald-500/25 text-emerald-200 border-emerald-400/40',
+    label: '봄',
+  },
+  summer: {
+    active: 'bg-rose-500/80 border-rose-300 text-slate-950 ring-1 ring-rose-200',
+    idle: 'bg-rose-950/45 border-rose-500/25 text-rose-100/85 hover:bg-rose-800/60',
+    badge: 'bg-rose-500/25 text-rose-200 border-rose-400/40',
+    label: '여름',
+  },
+  autumn: {
+    active: 'bg-amber-400/90 border-amber-200 text-slate-950 ring-1 ring-amber-200',
+    idle: 'bg-amber-950/45 border-amber-500/25 text-amber-100/85 hover:bg-amber-800/60',
+    badge: 'bg-amber-500/25 text-amber-200 border-amber-400/40',
+    label: '가을',
+  },
+  winter: {
+    active: 'bg-sky-400/90 border-sky-200 text-slate-950 ring-1 ring-sky-200',
+    idle: 'bg-sky-950/45 border-sky-500/25 text-sky-100/85 hover:bg-sky-800/60',
+    badge: 'bg-sky-500/25 text-sky-200 border-sky-400/40',
+    label: '겨울',
+  },
+};
 
 const SajuEngine = {
   calculate({ birthDate, birthTime, gender = 'M', adjust30min = true, useYajasi = false, unknownTime = false }, cycleOptions) {
@@ -321,18 +406,22 @@ const SajuEngine = {
 
   getAgeState(saju, age, solarMonthIdx, cycleOptions) {
     if (!saju) return null;
-    const currentYear = saju.birthYear + Math.max(0, Math.round(age));
-    const seunStem = ((currentYear - 4) % 10 + 10) % 10;
-    const seunBranch = ((currentYear - 4) % 12 + 12) % 12;
+    const currentDate = cycleOptions && cycleOptions.currentDate ? cycleOptions.currentDate : null;
+    const solarCtx = currentDate ? getSolarContextForDate(currentDate) : null;
+    const currentYear = currentDate ? Number(currentDate.slice(0, 4)) : saju.birthYear + Math.max(0, Math.round(age));
+    const seunYear = solarCtx ? solarCtx.sajuYear : currentYear;
+    const seunStem = ((seunYear - 4) % 10 + 10) % 10;
+    const seunBranch = ((seunYear - 4) % 12 + 12) % 12;
 
-    // 해당 나이의 대운
+    // 해당 나이의 대운 (출생 전이면 첫 대운 전 참고용으로 1대운 표시)
     let daeun = saju.daeunList[0];
     for (const d of saju.daeunList) {
       if (age >= d.startAge) daeun = d;
     }
 
-    // 해당 절기월(0=입춘/인월 ~ 11=소한/축월)의 월운
-    const mIdx = ((solarMonthIdx % 12) + 12) % 12;
+    // 해당 시점의 실제 절기월(0=입춘/인월 ~ 11=소한/축월)의 월운
+    const rawMIdx = solarCtx ? solarCtx.monthIdx : solarMonthIdx;
+    const mIdx = ((rawMIdx % 12) + 12) % 12;
     const wolStem = (((seunStem % 5) * 2 + 2) + mIdx) % 10;
     const wolBranch = (mIdx + 2) % 12;
     const termInfo = SOLAR_TERMS_12[mIdx];
@@ -393,8 +482,10 @@ const SajuEngine = {
         })();
 
     return {
-      age: Math.round(age),
+      age: Number(Number(age).toFixed(1)),
       currentYear,
+      seunYear,
+      currentDate,
       daeun,
       seun,
       wolun,
@@ -406,6 +497,7 @@ const SajuEngine = {
       cycleWave: evaluated.cycleWave,
       cyclePhase: evaluated.cyclePhase,
       cycleSeason: evaluated.cycleSeason,
+      cycleTerm24: evaluated.cycleTerm24 || null,
       temp: evaluated.temp,
       wind: evaluated.wind,
       moodTag: evaluated.moodTag,
@@ -1502,7 +1594,7 @@ function LoadPeopleModal({ people, activeId, onSelect, onEdit, onDelete, onImpor
   );
 }
 
-function DetailModal({ person, saju, currentAge, selectedCandidateIdx, onSelectCandidate, onJumpAge, onClose }) {
+function DetailModal({ person, saju, currentAge, selectedCandidateIdx, activeAnchorDate, onSelectCandidate, onSelectAnchorYear, onJumpAge, onClose }) {
   if (!person || !saju) return null;
   const totalEl = saju.elCounts.reduce((a, b) => a + b, 0) || 1;
 
@@ -1562,7 +1654,7 @@ function DetailModal({ person, saju, currentAge, selectedCandidateIdx, onSelectC
                   🧭 자연순환 기산점 1차 후보 (출생 {saju.birthYear}년 기준 · 이전 1개 / 이후 2개)
                 </span>
                 <span className="text-[11px] text-slate-400">
-                  후보 클릭 전환 · 이후 연도 클릭 이동
+                  연도 클릭 시 해당 해 입춘으로 설정 · 이동
                 </span>
               </div>
               <div className="text-[11px] text-sky-300/90 bg-slate-900/80 px-3 py-2 rounded-lg border border-white/5">
@@ -1602,34 +1694,45 @@ function DetailModal({ person, saju, currentAge, selectedCandidateIdx, onSelectC
                       <div className="mt-2.5 space-y-1.5 text-xs">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="text-[10px] text-slate-400 min-w-[46px]">이전(1)</span>
-                          {c.years.before.map((y) => (
-                            <span
-                              key={y.year}
-                              className="px-2 py-0.5 rounded-md bg-slate-800/90 border border-white/10 text-slate-300 text-[11px]"
-                            >
-                              {y.year}년 ({y.ageDiff}년)
-                            </span>
-                          ))}
-                        </div>
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="text-[10px] text-sky-300 min-w-[46px]">이후(2)</span>
-                          {c.years.after.map((y) => {
-                            const canJump = y.ageDiff >= 0 && y.ageDiff <= 100;
+                          {c.years.before.map((y) => {
+                            const isAnchor = activeAnchorDate && activeAnchorDate.startsWith(String(y.year) + '-');
                             return (
                               <button
                                 key={y.year}
                                 type="button"
-                                disabled={!canJump}
                                 onClick={() => {
-                                  onSelectCandidate(c.index);
-                                  onJumpAge(y.ageDiff);
+                                  onSelectAnchorYear(c.index, y.year);
                                   onClose();
                                 }}
-                                title={canJump ? `${y.year}년(${y.ageDiff}세)로 이동` : '0~100세 범위 밖'}
-                                className={`px-2 py-0.5 rounded-md border text-[11px] font-bold transition ${
-                                  canJump
-                                    ? 'bg-sky-500/20 border-sky-400/50 text-sky-100 hover:bg-sky-400 hover:text-slate-950 cursor-pointer'
-                                    : 'bg-slate-800/60 border-white/10 text-slate-400 cursor-default'
+                                title={`${y.year}년 입춘을 기준 시간점으로 설정`}
+                                className={`px-2 py-0.5 rounded-md border text-[11px] font-semibold transition cursor-pointer ${
+                                  isAnchor
+                                    ? 'bg-emerald-400 text-slate-950 border-emerald-200 ring-1 ring-emerald-200'
+                                    : 'bg-slate-800/90 border-white/15 text-slate-200 hover:bg-slate-700'
+                                }`}
+                              >
+                                {y.year}년 ({y.ageDiff}년)
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[10px] text-sky-300 min-w-[46px]">이후(2)</span>
+                          {c.years.after.map((y) => {
+                            const isAnchor = activeAnchorDate && activeAnchorDate.startsWith(String(y.year) + '-');
+                            return (
+                              <button
+                                key={y.year}
+                                type="button"
+                                onClick={() => {
+                                  onSelectAnchorYear(c.index, y.year);
+                                  onClose();
+                                }}
+                                title={`${y.year}년 입춘을 기준 시간점으로 설정하고 이동`}
+                                className={`px-2 py-0.5 rounded-md border text-[11px] font-bold transition cursor-pointer ${
+                                  isAnchor
+                                    ? 'bg-emerald-400 text-slate-950 border-emerald-200 ring-1 ring-emerald-200'
+                                    : 'bg-sky-500/20 border-sky-400/50 text-sky-100 hover:bg-sky-400 hover:text-slate-950'
                                 }`}
                               >
                                 {y.year}년 ({y.ageDiff}세)
@@ -1722,13 +1825,14 @@ function DetailModal({ person, saju, currentAge, selectedCandidateIdx, onSelectC
 function App() {
   const [people, setPeople] = useState(() => PersonDB.loadAll());
   const [activeId, setActiveId] = useState(() => PersonDB.loadAll()[0]?.id || '');
-  const [age, setAge] = useState(35);
-  const [solarMonthIdx, setSolarMonthIdx] = useState(0); // 0=입춘 ~ 11=소한
+  const [cursorDateStr, setCursorDateStr] = useState(() => getTodayDateStr());
+  const [anchorDateOverride, setAnchorDateOverride] = useState(null); // 직접 선택한 입춘 시간점(YYYY-MM-DD)
   const [climateOverride, setClimateOverride] = useState('auto');
   const [isAutoTravel, setIsAutoTravel] = useState(false);
   const [cinemaMode, setCinemaMode] = useState(false);
   const [soundOn, setSoundOn] = useState(false);
   const [selectedCandidateIdx, setSelectedCandidateIdx] = useState(0);
+  const scrubResidualDaysRef = useRef(0);
 
   // 모달 상태
   const [showFormModal, setShowFormModal] = useState(false);
@@ -1746,29 +1850,88 @@ function App() {
     [activePerson, selectedCandidateIdx]
   );
 
-  // 인물이 바뀔 때 현재 연도 기준 실제 나이 및 기본 후보(0)로 세팅
+  // 기본 입춘 시간점(후보의 출생 후 첫 번째 해당 연도 입춘)
+  const defaultAnchorDate = useMemo(() => {
+    const chosen = saju?.startPoint?.selectedCandidate || saju?.startPoint?.candidates?.[0];
+    const yr = chosen?.years?.after?.[0]?.year || saju?.birthYear || 2000;
+    return getIpchunDateKST(yr);
+  }, [saju?.birthYear, selectedCandidateIdx, saju?.startPoint?.selectedCandidate?.idx60]);
+
+  const anchorDate = anchorDateOverride || defaultAnchorDate;
+
+  // 현재 날짜 기준 정확한 나이(만 연수, 출생 전이면 음수 가능)
+  const age = useMemo(() => {
+    const birthDate = activePerson?.birthDate;
+    if (!birthDate) return 0;
+    if (window.CycleEngine && window.CycleEngine.diffMonthsBetweenDates) {
+      return window.CycleEngine.diffMonthsBetweenDates(birthDate, cursorDateStr) / 12;
+    }
+    const by = Number(birthDate.slice(0, 4)) || 2000;
+    const cy = Number(cursorDateStr.slice(0, 4)) || 2026;
+    return cy - by;
+  }, [activePerson?.birthDate, cursorDateStr]);
+
+  const sliderAge = Math.max(0, Math.min(100, age));
+
+  // 인물이 바뀔 때 오늘 날짜 및 기본 후보(0)·기본 입춘 시간점으로 세팅
   useEffect(() => {
     setSelectedCandidateIdx(0);
-    if (saju) {
-      const nowYear = new Date().getFullYear();
-      const realAge = Math.max(0, Math.min(100, nowYear - saju.birthYear));
-      setAge(realAge);
+    setAnchorDateOverride(null);
+    scrubResidualDaysRef.current = 0;
+    if (activePerson?.birthDate) {
+      const todayStr = getTodayDateStr();
+      const maxStr = window.CycleEngine
+        ? window.CycleEngine.addMonthsToDateStr(activePerson.birthDate, 100 * 12)
+        : fallbackAddMonths(activePerson.birthDate, 100 * 12);
+      if (todayStr < activePerson.birthDate) setCursorDateStr(activePerson.birthDate);
+      else if (todayStr > maxStr) setCursorDateStr(maxStr);
+      else setCursorDateStr(todayStr);
     }
   }, [activePerson?.id]);
 
-  // 자동 여행 타이머
+  // 자동 여행 타이머 (3개월씩 = 0.25년씩 전진, 1절기 2.5년 ≈ 0.8초)
   useEffect(() => {
-    if (!isAutoTravel) return;
+    if (!isAutoTravel || !activePerson?.birthDate) return;
+    const birthStr = activePerson.birthDate;
+    const maxStr = window.CycleEngine
+      ? window.CycleEngine.addMonthsToDateStr(birthStr, 100 * 12)
+      : fallbackAddMonths(birthStr, 100 * 12);
+
     const timer = setInterval(() => {
-      setAge((prev) => (prev >= 100 ? 0 : +(prev + 0.25).toFixed(2)));
+      setCursorDateStr((prev) => {
+        const next = window.CycleEngine
+          ? window.CycleEngine.addMonthsToDateStr(prev, 3)
+          : fallbackAddMonths(prev, 3);
+        return next > maxStr ? birthStr : next;
+      });
     }, 80);
     return () => clearInterval(timer);
-  }, [isAutoTravel]);
+  }, [isAutoTravel, activePerson?.birthDate]);
+
+  const solarCtx = useMemo(() => getSolarContextForDate(cursorDateStr), [cursorDateStr]);
 
   const ageState = useMemo(
-    () => SajuEngine.getAgeState(saju, age, solarMonthIdx, { candidateIndex: selectedCandidateIdx }),
-    [saju, age, solarMonthIdx, selectedCandidateIdx]
+    () =>
+      SajuEngine.getAgeState(saju, age, solarCtx.monthIdx, {
+        candidateIndex: selectedCandidateIdx,
+        anchorDate,
+        currentDate: cursorDateStr,
+      }),
+    [saju, age, solarCtx.monthIdx, selectedCandidateIdx, anchorDate, cursorDateStr]
   );
+
+  // 현재 주기의 60년 24절기(2.5년/칸) 일정표
+  const period = ageState?.period || saju?.startPoint?.period || 60;
+  const stepYears = period / 24;          // 60년 기준 2.5년
+  const stepMonths = stepYears * 12;      // 60년 기준 30개월
+  const currentCycleNumber = ageState?.cycleTerm24?.cycleNumber ?? 0;
+
+  const schedule24 = useMemo(() => {
+    if (window.CycleEngine && window.CycleEngine.buildCycle24Schedule) {
+      return window.CycleEngine.buildCycle24Schedule(anchorDate, currentCycleNumber, period);
+    }
+    return [];
+  }, [anchorDate, currentCycleNumber, period]);
 
   // 캔버스에 전달할 최종 기후 상태
   const activeClimate = useMemo(() => {
@@ -1788,8 +1951,85 @@ function App() {
 
   const handleScrubAge = useCallback((delta) => {
     setIsAutoTravel(false);
-    setAge((prev) => Math.max(0, Math.min(100, +(prev + delta).toFixed(2))));
+    scrubResidualDaysRef.current += delta * 365.2425;
+    const wholeDays = Math.trunc(scrubResidualDaysRef.current);
+    if (wholeDays === 0) return;
+    scrubResidualDaysRef.current -= wholeDays;
+
+    setCursorDateStr((prev) => {
+      const next = window.CycleEngine
+        ? window.CycleEngine.addDaysToDateStr(prev, wholeDays)
+        : prev;
+      const ny = Number(next.slice(0, 4));
+      if (ny < 1800 || ny > 2200) return prev;
+      return next;
+    });
   }, []);
+
+  // 후보 연도 클릭 -> 해당 연도의 입춘일을 기준 시간점(입춘)으로 설정하고 즉시 이동
+  const handleSelectAnchorYear = useCallback((candidateIdx, year) => {
+    const ipchunStr = getIpchunDateKST(year);
+    setSelectedCandidateIdx(candidateIdx);
+    setAnchorDateOverride(ipchunStr);
+    setCursorDateStr(ipchunStr);
+    setIsAutoTravel(false);
+    setClimateOverride('auto');
+  }, []);
+
+  // 임의의 날짜 선택 -> 바로 그 날짜가 '입춘(0번)'이 되고 즉시 이동
+  const handleSetCustomAnchorDate = useCallback((dateStr) => {
+    if (!dateStr || !window.CycleEngine?.parseDateStr(dateStr)) return;
+    setAnchorDateOverride(dateStr);
+    setCursorDateStr(dateStr);
+    setIsAutoTravel(false);
+    setClimateOverride('auto');
+  }, []);
+
+  // 24절기 한 칸 앞/뒤 이동 (±2.5년 = ±30개월)
+  const handleStep24 = useCallback(
+    (dir) => {
+      if (!window.CycleEngine) return;
+      const monthsFromAnchor = window.CycleEngine.diffMonthsBetweenDates(anchorDate, cursorDateStr);
+      const slotFloat = monthsFromAnchor / stepMonths;
+      const targetStep = dir > 0 ? Math.floor(slotFloat + 0.01) + 1 : Math.ceil(slotFloat - 0.01) - 1;
+      const nextStr = window.CycleEngine.addMonthsToDateStr(anchorDate, targetStep * stepMonths);
+      const ny = Number(nextStr.slice(0, 4));
+      if (ny < 1800 || ny > 2200) return;
+      setCursorDateStr(nextStr);
+      setIsAutoTravel(false);
+      setClimateOverride('auto');
+    },
+    [anchorDate, cursorDateStr, stepMonths]
+  );
+
+  // 24절기 버튼 클릭 -> 현재 60년 주기 안의 해당 절기 시작 날짜로 즉시 이동
+  const handleJumpTerm24 = useCallback(
+    (termIdx) => {
+      if (!window.CycleEngine) return;
+      const targetStep = currentCycleNumber * 24 + termIdx;
+      const nextStr = window.CycleEngine.addMonthsToDateStr(anchorDate, targetStep * stepMonths);
+      const ny = Number(nextStr.slice(0, 4));
+      if (ny < 1800 || ny > 2200) return;
+      setCursorDateStr(nextStr);
+      setIsAutoTravel(false);
+      setClimateOverride('auto');
+    },
+    [anchorDate, currentCycleNumber, stepMonths]
+  );
+
+  // 나이(대운 등) 점프
+  const handleJumpAge = useCallback(
+    (targetAge) => {
+      if (!activePerson?.birthDate) return;
+      const months = Math.round(targetAge * 12);
+      const nextStr = window.CycleEngine
+        ? window.CycleEngine.addMonthsToDateStr(activePerson.birthDate, months)
+        : fallbackAddMonths(activePerson.birthDate, months);
+      setCursorDateStr(nextStr);
+      setIsAutoTravel(false);
+    },
+    [activePerson?.birthDate]
+  );
 
   const handleSavePerson = (saved) => {
     setPeople((prev) => {
@@ -1915,12 +2155,19 @@ function App() {
           <div className="flex flex-wrap items-end justify-between gap-3 my-auto">
             {ageState && (
               <div className="pointer-events-auto max-w-md p-4 rounded-2xl bg-slate-950/55 border border-white/15 backdrop-blur-md shadow-xl">
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="font-black text-sky-300 text-sm">
-                    {ageState.age}세 ({ageState.currentYear}년)
-                  </span>
-                  <span className="px-2 py-0.5 rounded-full bg-white/10 text-slate-100 font-semibold">
-                    {ageState.period || 60}년 순환: {ageState.cyclePhase}
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-baseline gap-1.5">
+                    <span className="font-black text-sky-300 text-sm">{cursorDateStr}</span>
+                    <span className="text-[11px] text-slate-300">
+                      {ageState.age >= 0 ? `만 ${ageState.age}세` : `출생 전 ${Math.abs(ageState.age)}년`}
+                    </span>
+                  </div>
+                  <span className={`px-2 py-0.5 rounded-full border text-[11px] font-bold ${
+                    (TERM24_SEASON_STYLE[ageState.cycleSeason] || TERM24_SEASON_STYLE.spring).badge
+                  }`}>
+                    {ageState.cycleTerm24
+                      ? `${ageState.cycleTerm24.name}(${ageState.cycleTerm24.idx + 1}/24) · ${ageState.cyclePhase}`
+                      : `${ageState.period || 60}년 순환: ${ageState.cyclePhase}`}
                   </span>
                 </div>
 
@@ -1941,7 +2188,7 @@ function App() {
                   <div className="mt-2.5 pt-2 border-t border-white/10 space-y-1.5">
                     <div className="flex items-center justify-between text-[10px] text-slate-400">
                       <span>기산점 후보 (이전 1 · 이후 2)</span>
-                      <span className="text-slate-500">클릭하여 전환 / 이동</span>
+                      <span className="text-emerald-300/90">연도 클릭 = 그 해 입춘으로 설정</span>
                     </div>
                     {ageState.startPoint.candidates.map((c) => {
                       const isSelected = c.index === selectedCandidateIdx;
@@ -1956,7 +2203,12 @@ function App() {
                         >
                           <button
                             type="button"
-                            onClick={() => setSelectedCandidateIdx(c.index)}
+                            onClick={() => {
+                              setSelectedCandidateIdx(c.index);
+                              setAnchorDateOverride(null);
+                              setClimateOverride('auto');
+                            }}
+                            title="날짜는 유지한 채 이 후보 기준으로 비교"
                             className={`px-1.5 py-0.5 rounded font-black text-[11px] transition ${
                               isSelected
                                 ? 'bg-sky-400 text-slate-950'
@@ -1966,35 +2218,39 @@ function App() {
                             {c.index === 0 ? '①' : '②'} {c.text}
                           </button>
 
-                          {c.years.before.map((y) => (
-                            <span
-                              key={y.year}
-                              className="px-1.5 py-0.5 rounded bg-slate-800/80 text-slate-400 text-[10px]"
-                              title={`출생 전 ${Math.abs(y.ageDiff)}년`}
-                            >
-                              {y.year}({y.ageDiff})
-                            </span>
-                          ))}
-
-                          <span className="text-slate-600 text-[10px]">|</span>
-
-                          {c.years.after.map((y) => {
-                            const canJump = y.ageDiff >= 0 && y.ageDiff <= 100;
+                          {c.years.before.map((y) => {
+                            const isAnchor = anchorDate.startsWith(String(y.year) + '-');
                             return (
                               <button
                                 key={y.year}
                                 type="button"
-                                disabled={!canJump}
-                                onClick={() => {
-                                  setSelectedCandidateIdx(c.index);
-                                  setIsAutoTravel(false);
-                                  setAge(y.ageDiff);
-                                }}
-                                title={canJump ? `${y.year}년(${y.ageDiff}세)로 이동` : '0~100세 범위 밖'}
-                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold transition ${
-                                  canJump
-                                    ? 'bg-sky-500/25 text-sky-100 hover:bg-sky-400 hover:text-slate-950 cursor-pointer'
-                                    : 'bg-slate-800/60 text-slate-400 cursor-default'
+                                onClick={() => handleSelectAnchorYear(c.index, y.year)}
+                                title={`${y.year}년 입춘(${getIpchunDateKST(y.year)})을 기준 시간점으로 설정`}
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold transition cursor-pointer ${
+                                  isAnchor
+                                    ? 'bg-emerald-400 text-slate-950 ring-1 ring-emerald-200'
+                                    : 'bg-slate-800/80 text-slate-300 hover:bg-slate-700'
+                                }`}
+                              >
+                                {y.year}({y.ageDiff})
+                              </button>
+                            );
+                          })}
+
+                          <span className="text-slate-600 text-[10px]">|</span>
+
+                          {c.years.after.map((y) => {
+                            const isAnchor = anchorDate.startsWith(String(y.year) + '-');
+                            return (
+                              <button
+                                key={y.year}
+                                type="button"
+                                onClick={() => handleSelectAnchorYear(c.index, y.year)}
+                                title={`${y.year}년 입춘(${getIpchunDateKST(y.year)})을 기준 시간점으로 설정`}
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold transition cursor-pointer ${
+                                  isAnchor
+                                    ? 'bg-emerald-400 text-slate-950 ring-1 ring-emerald-200'
+                                    : 'bg-sky-500/25 text-sky-100 hover:bg-sky-400 hover:text-slate-950'
                                 }`}
                               >
                                 {y.year}({y.ageDiff}세)
@@ -2010,8 +2266,8 @@ function App() {
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-3 text-xs text-slate-200">
                   <span>🌡️ 체감 <b>{activeClimate.temp}°C</b></span>
                   <span>💨 풍속 <b>{Math.round(activeClimate.wind)} km/h</b></span>
-                  <span className="text-sky-200/90 text-[11px]">
-                    t₀ <b>{ageState.startPoint?.t0 ?? 0}</b> · 위상 <b>{ageState.phase60}</b>
+                  <span className="text-emerald-200/95 text-[11px]">
+                    입춘 <b>{anchorDate}</b> · 경과 <b>{ageState.cycleTerm24 ? `${ageState.cycleTerm24.offsetYearsFromAnchor >= 0 ? '+' : ''}${ageState.cycleTerm24.offsetYearsFromAnchor}년` : `${ageState.phase60}`}</b>
                   </span>
                   {activeClimate.chung && (
                     <span className="text-rose-300 font-bold">⚡ 지지 충(沖) 변동</span>
@@ -2048,58 +2304,120 @@ function App() {
             </div>
           </div>
 
-          {/* 하단 도크: 0~100세 파노라마 타임라인 & 12절기 월별 바 */}
-          <div className="pointer-events-auto p-3.5 rounded-2xl bg-slate-950/65 border border-white/15 backdrop-blur-md shadow-2xl space-y-2.5">
-            <div className="flex items-center gap-3">
+          {/* 하단 도크: 시간점(입춘) 지정 · ±2.5년 이동 · 60년 24절기 바 */}
+          <div className="pointer-events-auto p-3 rounded-2xl bg-slate-950/70 border border-white/15 backdrop-blur-md shadow-2xl space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 onClick={() => setIsAutoTravel((v) => !v)}
-                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition ${
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition ${
                   isAutoTravel
                     ? 'bg-rose-500 text-white'
                     : 'bg-sky-500 hover:bg-sky-400 text-slate-950'
                 }`}
               >
-                {isAutoTravel ? '⏸ 일시정지' : '▶ 자동 여행'}
+                {isAutoTravel ? '⏸ 정지' : '▶ 자동'}
               </button>
 
-              <span className="text-xs font-bold text-white whitespace-nowrap min-w-[56px]">
-                {Math.round(age)}세
+              {/* 한 칸(2.5년) 앞/뒤 이동 */}
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => handleStep24(-1)}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/15 text-[11px] font-bold text-slate-100 whitespace-nowrap transition"
+                >
+                  ◀ -{stepYears}년
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleStep24(1)}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/15 text-[11px] font-bold text-slate-100 whitespace-nowrap transition"
+                >
+                  +{stepYears}년 ▶
+                </button>
+              </div>
+
+              <span className="text-xs font-bold text-white whitespace-nowrap min-w-[116px]">
+                {cursorDateStr}
+                <span className="text-[10px] text-slate-400 ml-1">
+                  ({age >= 0 ? `${age.toFixed(1)}세` : `${age.toFixed(1)}년`})
+                </span>
               </span>
 
               <input
                 type="range"
                 min="0"
                 max="100"
-                step="1"
-                value={Math.round(age)}
-                onChange={(e) => {
-                  setIsAutoTravel(false);
-                  setAge(Number(e.target.value));
-                }}
-                className="age-slider flex-1"
+                step="0.5"
+                value={sliderAge}
+                onChange={(e) => handleJumpAge(Number(e.target.value))}
+                className="age-slider flex-1 min-w-[110px]"
               />
 
-              <span className="text-[11px] text-slate-400 hidden sm:inline">
-                배경 드래그로도 이동 가능
-              </span>
+              {/* 시간점(입춘) 날짜 직접 선택 */}
+              <div className="flex items-center gap-1.5 text-[11px]">
+                <span className="text-emerald-300 font-bold whitespace-nowrap">기준 입춘</span>
+                <input
+                  type="date"
+                  min="1850-01-01"
+                  max="2150-12-31"
+                  value={anchorDate}
+                  onChange={(e) => handleSetCustomAnchorDate(e.target.value)}
+                  title="선택한 날짜가 입춘(0번, +0.0년)이 되고 60년이 24절기(2.5년/칸)로 나뉩니다"
+                  className="px-2 py-1 rounded-lg bg-slate-800 border border-emerald-400/40 text-[11px] text-white focus:outline-none focus:border-emerald-300"
+                />
+                {anchorDateOverride && anchorDateOverride !== defaultAnchorDate && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAnchorDateOverride(null);
+                      setCursorDateStr(defaultAnchorDate);
+                      setIsAutoTravel(false);
+                    }}
+                    title={`후보 기본 입춘(${defaultAnchorDate})으로 복귀`}
+                    className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/15 text-[10px] text-slate-300 whitespace-nowrap"
+                  >
+                    복귀
+                  </button>
+                )}
+              </div>
             </div>
 
-            {/* 1~12절기 월별 전술 바 */}
-            <div className="grid grid-cols-6 sm:grid-cols-12 gap-1">
-              {SOLAR_TERMS_12.map((t, idx) => (
-                <button
-                  key={t.name}
-                  onClick={() => setSolarMonthIdx(idx)}
-                  className={`py-1 rounded-lg text-[10px] font-bold transition border ${
-                    solarMonthIdx === idx
-                      ? 'bg-sky-500/35 border-sky-400 text-white'
-                      : 'bg-slate-900/60 border-white/10 text-slate-300 hover:bg-slate-800'
-                  }`}
-                >
-                  {t.name}
-                </button>
-              ))}
-            </div>
+            {/* 60년 24절기 바 (2줄 × 12칸, 한 칸당 2.5년) */}
+            {schedule24.length > 0 && (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[10px] text-slate-400 px-0.5">
+                  <span>
+                    60년 24절기 순환 (한 칸 = <b className="text-slate-200">{stepYears}년</b> / 30개월 ·{' '}
+                    <b className="text-emerald-300">{currentCycleNumber === 0 ? '기준 주기' : currentCycleNumber > 0 ? `+${currentCycleNumber}주기` : `${currentCycleNumber}주기`}</b>)
+                  </span>
+                  <span className="hidden sm:inline">
+                    {schedule24[0]?.startDate} ~ {schedule24[23]?.endDate}
+                  </span>
+                </div>
+                <div className="grid grid-cols-6 sm:grid-cols-12 gap-1">
+                  {schedule24.map((t) => {
+                    const isActive = ageState?.cycleTerm24?.idx === t.idx;
+                    const st = TERM24_SEASON_STYLE[t.season] || TERM24_SEASON_STYLE.spring;
+                    return (
+                      <button
+                        key={t.idx}
+                        type="button"
+                        onClick={() => handleJumpTerm24(t.idx)}
+                        title={`${t.name}(${t.hanja}) · ${t.startDate} ~ ${t.endDate} (기준 +${t.offsetYears}년 · ${t.idx + 1}/24)`}
+                        className={`py-1 px-0.5 rounded-lg border leading-tight transition cursor-pointer ${
+                          isActive ? st.active : st.idle
+                        }`}
+                      >
+                        <div className="text-[10px] font-black">{t.name}</div>
+                        <div className={`text-[9px] tabular-nums ${isActive ? 'text-slate-900 font-bold' : 'opacity-75'}`}>
+                          {t.startYM}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -2141,11 +2459,13 @@ function App() {
           saju={saju}
           currentAge={age}
           selectedCandidateIdx={selectedCandidateIdx}
-          onSelectCandidate={(idx) => setSelectedCandidateIdx(idx)}
-          onJumpAge={(targetAge) => {
-            setIsAutoTravel(false);
-            setAge(targetAge);
+          activeAnchorDate={anchorDate}
+          onSelectCandidate={(idx) => {
+            setSelectedCandidateIdx(idx);
+            setAnchorDateOverride(null);
           }}
+          onSelectAnchorYear={handleSelectAnchorYear}
+          onJumpAge={handleJumpAge}
           onClose={() => setShowDetailModal(false)}
         />
       )}
