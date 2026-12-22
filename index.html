@@ -1,47 +1,95 @@
+index.html
+100%
 <!DOCTYPE html>
 <html lang="ko">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-   <title>운명 파노라마 v1.0 — 사주 8자 엔진 & 자연순환 시뮬레이터</title>
+  <link rel="icon" href="data:," />
+  <title>운명 파노라마 v1.1 — 사주 8자 & 자연순환 엔진 뼈대</title>
+
+  <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- React 18 & ReactDOM 18 (UMD) -->
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+
+  <!-- Babel Standalone (GitHub Pages 무빌드 JSX 실행용) -->
   <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <!-- Noto Sans KR Font -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@300;400;500;700;900&display=swap"
+    rel="stylesheet"
+  />
+
   <style>
-    body {
-      background-color: #f8fafc;
-      color: #1e293b;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    * {
+      box-sizing: border-box;
+      user-select: none;
     }
-    @media print {
-      @page {
-        size: A4;
-        margin: 15mm 12mm;
-      }
-      body {
-        background-color: #ffffff !important;
-      }
-      .no-print {
-        display: none !important;
-      }
-      .print-container {
-        max-width: 100% !important;
-        padding: 0 !important;
-        margin: 0 !important;
-      }
-      .print-card {
-        break-inside: avoid;
-        page-break-inside: avoid;
-        box-shadow: none !important;
-        border: 1px solid #cbd5e1 !important;
-        margin-bottom: 14px !important;
-      }
+    html, body, #root {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #070b14;
+      color: #f8fafc;
+      font-family: 'Noto Sans KR', -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+    input, textarea, select {
+      user-select: text;
+    }
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: rgba(15, 23, 42, 0.4);
+    }
+    ::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.35);
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: rgba(148, 163, 184, 0.6);
+    }
+    input[type="range"].age-slider {
+      -webkit-appearance: none;
+      appearance: none;
+      background: transparent;
+      cursor: pointer;
+    }
+    input[type="range"].age-slider::-webkit-slider-runnable-track {
+      height: 6px;
+      border-radius: 9999px;
+      background: rgba(255, 255, 255, 0.22);
+    }
+    input[type="range"].age-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: #f8fafc;
+      border: 2px solid #38bdf8;
+      margin-top: -6px;
+      box-shadow: 0 0 12px rgba(56, 189, 248, 0.8);
     }
   </style>
 </head>
 <body>
   <div id="root"></div>
-  <script type="text/babel" src="./app.jsx?v=2"></script>
+
+  <!-- 2차: 자연순환 기산점(t₀) & 계절·기후 로직 (연구·수정용, import/export 금지) -->
+  <script src="./cycleEngine.js"></script>
+
+  <!-- 1차: 만세력(8자) + 인물 DB + 파노라마 화면 UI (app.jsx) -->
+  <script type="text/babel" data-presets="react" src="./app.jsx"></script>
 </body>
 </html>
+index.html 표시 중입니다.
