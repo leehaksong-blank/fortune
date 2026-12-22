@@ -6,7 +6,6 @@
  * - 시네마틱 2D 파노라마 캔버스: 사계절·체감온도·바람 물리·자연음 합성
  * ============================================================================ */
 
-
 const { useState, useEffect, useRef, useMemo, useCallback } = React;
 
 // ============================================================================
@@ -1168,14 +1167,35 @@ function PersonFormModal({ initialPerson, onSave, onClose }) {
               />
             </div>
             <div>
-              <label className="block text-xs text-slate-300 mb-1">출생 시각 (24시간)</label>
-              <input
-                type="time"
-                disabled={form.unknownTime}
-                value={form.birthTime}
-                onChange={(e) => setForm({ ...form, birthTime: e.target.value })}
-                className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-white/15 text-sm text-white disabled:opacity-40 focus:outline-none focus:border-sky-400"
-              />
+              <label className="block text-xs text-slate-300 mb-1">출생 시각 (24시간제 00~23시)</label>
+              <div className="grid grid-cols-2 gap-1.5">
+                <select
+                  disabled={form.unknownTime}
+                  value={(form.birthTime || '09:30').split(':')[0] || '09'}
+                  onChange={(e) => {
+                    const mm = (form.birthTime || '09:30').split(':')[1] || '00';
+                    setForm({ ...form, birthTime: `${e.target.value}:${mm}` });
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg bg-slate-800 border border-white/15 text-sm text-white disabled:opacity-40 focus:outline-none focus:border-sky-400"
+                >
+                  {Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0')).map((h) => (
+                    <option key={h} value={h}>{h}시</option>
+                  ))}
+                </select>
+                <select
+                  disabled={form.unknownTime}
+                  value={(form.birthTime || '09:30').split(':')[1] || '00'}
+                  onChange={(e) => {
+                    const hh = (form.birthTime || '09:30').split(':')[0] || '09';
+                    setForm({ ...form, birthTime: `${hh}:${e.target.value}` });
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg bg-slate-800 border border-white/15 text-sm text-white disabled:opacity-40 focus:outline-none focus:border-sky-400"
+                >
+                  {Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0')).map((m) => (
+                    <option key={m} value={m}>{m}분</option>
+                  ))}
+                </select>
+              </div>
             </div>
           </div>
 
