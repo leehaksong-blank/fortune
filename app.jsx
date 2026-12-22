@@ -1,5 +1,5 @@
 /* ============================================================================
- * 운명 파노라마 v1.1 — 사주 8자 엔진 & 인물 DB & UI (cycleEngine.js 연동)
+ * 운명 파노라마 v1.2 — 사주 8자 엔진 & 일간·월지 기산점 후보군 연동
  * - 1차 만세력 엔진: 태양 황경(Meeus 근사) 기반 12절기 입절, 진태양시(-30분), 야자시,
  *   4주 8자, 십신, 오행 분포, 10년 대운(순행/역행), 세운, 월운, 지지 충 판별
  * - 인물 DB: localStorage 저장/불러오기/수정/삭제 + JSON 내보내기/가져오기
@@ -118,7 +118,7 @@ function getYearSolarTermsKST(year) {
 }
 
 const SajuEngine = {
-  calculate({ birthDate, birthTime, gender = 'M', adjust30min = true, useYajasi = false, unknownTime = false }) {
+  calculate({ birthDate, birthTime, gender = 'M', adjust30min = true, useYajasi = false, unknownTime = false }, cycleOptions) {
     if (!birthDate) return null;
     const [y, m, d] = birthDate.split('-').map(Number);
     let hh = 12, mm = 0;
@@ -302,7 +302,7 @@ const SajuEngine = {
 
     // 2차 자연순환 기산점(t0)은 cycleEngine.js 에 위임 (미로드 시 임시 폴백)
     const startPoint = window.CycleEngine
-      ? window.CycleEngine.getStartPoint(sajuCore)
+      ? window.CycleEngine.getStartPoint(sajuCore, cycleOptions)
       : {
           t0: ((mOrder * 5) + (dStem * 2)) % 60,
           period: 60,
@@ -319,7 +319,7 @@ const SajuEngine = {
     };
   },
 
-  getAgeState(saju, age, solarMonthIdx) {
+  getAgeState(saju, age, solarMonthIdx, cycleOptions) {
     if (!saju) return null;
     const currentYear = saju.birthYear + Math.max(0, Math.round(age));
     const seunStem = ((currentYear - 4) % 10 + 10) % 10;
@@ -364,7 +364,7 @@ const SajuEngine = {
 
     // 2차 자연순환 엔진(cycleEngine.js)에 평가 위임 (미로드 시 안전한 임시 폴백)
     const evaluated = window.CycleEngine
-      ? window.CycleEngine.evaluate(saju, age, mIdx, baseState)
+      ? window.CycleEngine.evaluate(saju, age, mIdx, baseState, cycleOptions)
       : (() => {
           const phase60 = ((saju.naturalStartPhase + age) % 60 + 60) % 60;
           const cycleSeason =
@@ -1277,6 +1277,40 @@ function PersonFormModal({ initialPerson, onSave, onClose }) {
                   </div>
                 ))}
               </div>
+
+              {previewSaju.startPoint?.candidates?.length > 0 && (
+                <div className="mt-3 pt-2.5 border-t border-white/10 space-y-1.5 text-[11px]">
+                  <div className="text-slate-400">
+                    기산점 1차 후보 <span className="text-slate-500">({previewSaju.startPoint.reason})</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    {previewSaju.startPoint.candidates.map((c) => (
+                      <div key={c.key} className="px-2.5 py-1.5 rounded-lg bg-slate-900/90 border border-white/10">
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold text-sky-300">
+                            {c.label}: {c.text}년({c.hanja})
+                          </span>
+                          <span className="text-[10px] text-slate-400">t₀ {c.t0}</span>
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px]">
+                          <span className="text-slate-500">이전</span>
+                          {c.years.before.map((y) => (
+                            <span key={y.year} className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
+                              {y.year}({y.ageDiff})
+                            </span>
+                          ))}
+                          <span className="text-slate-500 ml-1">이후</span>
+                          {c.years.after.map((y) => (
+                            <span key={y.year} className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-200 font-semibold">
+                              {y.year}({y.ageDiff}세)
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1468,7 +1502,7 @@ function LoadPeopleModal({ people, activeId, onSelect, onEdit, onDelete, onImpor
   );
 }
 
-function DetailModal({ person, saju, currentAge, onJumpAge, onClose }) {
+function DetailModal({ person, saju, currentAge, selectedCandidateIdx, onSelectCandidate, onJumpAge, onClose }) {
   if (!person || !saju) return null;
   const totalEl = saju.elCounts.reduce((a, b) => a + b, 0) || 1;
 
@@ -1519,6 +1553,100 @@ function DetailModal({ person, saju, currentAge, onJumpAge, onClose }) {
               </div>
             ))}
           </div>
+
+          {/* 기산점 1차 후보 (일간 + 월지 · 이전 1개 / 이후 2개) */}
+          {saju.startPoint?.candidates?.length > 0 && (
+            <div className="p-4 rounded-xl bg-slate-950/60 border border-white/10 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-200">
+                  🧭 자연순환 기산점 1차 후보 (출생 {saju.birthYear}년 기준 · 이전 1개 / 이후 2개)
+                </span>
+                <span className="text-[11px] text-slate-400">
+                  후보 클릭 전환 · 이후 연도 클릭 이동
+                </span>
+              </div>
+              <div className="text-[11px] text-sky-300/90 bg-slate-900/80 px-3 py-2 rounded-lg border border-white/5">
+                {saju.startPoint.reason}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {saju.startPoint.candidates.map((c) => {
+                  const isSelected = c.index === selectedCandidateIdx;
+                  return (
+                    <div
+                      key={c.key}
+                      className={`p-3 rounded-xl border transition ${
+                        isSelected
+                          ? 'bg-sky-500/15 border-sky-400/70 ring-1 ring-sky-400/40'
+                          : 'bg-slate-900/80 border-white/10 hover:border-white/25'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <div className="text-[10px] text-slate-400">{c.label}</div>
+                          <div className="text-base font-black text-white mt-0.5">
+                            {c.text}년 <span className="text-xs font-medium text-slate-300">({c.hanja})</span>
+                          </div>
+                        </div>
+                        <button
+                          onClick={() => onSelectCandidate(c.index)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
+                            isSelected
+                              ? 'bg-sky-400 text-slate-950'
+                              : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                          }`}
+                        >
+                          {isSelected ? '적용 중' : '이 후보 적용'}
+                        </button>
+                      </div>
+
+                      <div className="mt-2.5 space-y-1.5 text-xs">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[10px] text-slate-400 min-w-[46px]">이전(1)</span>
+                          {c.years.before.map((y) => (
+                            <span
+                              key={y.year}
+                              className="px-2 py-0.5 rounded-md bg-slate-800/90 border border-white/10 text-slate-300 text-[11px]"
+                            >
+                              {y.year}년 ({y.ageDiff}년)
+                            </span>
+                          ))}
+                        </div>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[10px] text-sky-300 min-w-[46px]">이후(2)</span>
+                          {c.years.after.map((y) => {
+                            const canJump = y.ageDiff >= 0 && y.ageDiff <= 100;
+                            return (
+                              <button
+                                key={y.year}
+                                type="button"
+                                disabled={!canJump}
+                                onClick={() => {
+                                  onSelectCandidate(c.index);
+                                  onJumpAge(y.ageDiff);
+                                  onClose();
+                                }}
+                                title={canJump ? `${y.year}년(${y.ageDiff}세)로 이동` : '0~100세 범위 밖'}
+                                className={`px-2 py-0.5 rounded-md border text-[11px] font-bold transition ${
+                                  canJump
+                                    ? 'bg-sky-500/20 border-sky-400/50 text-sky-100 hover:bg-sky-400 hover:text-slate-950 cursor-pointer'
+                                    : 'bg-slate-800/60 border-white/10 text-slate-400 cursor-default'
+                                }`}
+                              >
+                                {y.year}년 ({y.ageDiff}세)
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                      <div className="mt-2 text-[10px] text-slate-400">
+                        출생 시 초기 위상 t₀ = <b>{c.t0}</b> · 60갑자 #{c.idx60 + 1}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* 오행 분포 바 */}
           <div className="p-4 rounded-xl bg-slate-950/60 border border-white/10">
@@ -1600,6 +1728,7 @@ function App() {
   const [isAutoTravel, setIsAutoTravel] = useState(false);
   const [cinemaMode, setCinemaMode] = useState(false);
   const [soundOn, setSoundOn] = useState(false);
+  const [selectedCandidateIdx, setSelectedCandidateIdx] = useState(0);
 
   // 모달 상태
   const [showFormModal, setShowFormModal] = useState(false);
@@ -1612,10 +1741,14 @@ function App() {
     [people, activeId]
   );
 
-  const saju = useMemo(() => SajuEngine.calculate(activePerson), [activePerson]);
+  const saju = useMemo(
+    () => SajuEngine.calculate(activePerson, { candidateIndex: selectedCandidateIdx }),
+    [activePerson, selectedCandidateIdx]
+  );
 
-  // 인물이 바뀔 때 현재 연도 기준 실제 나이로 자동 세팅
+  // 인물이 바뀔 때 현재 연도 기준 실제 나이 및 기본 후보(0)로 세팅
   useEffect(() => {
+    setSelectedCandidateIdx(0);
     if (saju) {
       const nowYear = new Date().getFullYear();
       const realAge = Math.max(0, Math.min(100, nowYear - saju.birthYear));
@@ -1633,8 +1766,8 @@ function App() {
   }, [isAutoTravel]);
 
   const ageState = useMemo(
-    () => SajuEngine.getAgeState(saju, age, solarMonthIdx),
-    [saju, age, solarMonthIdx]
+    () => SajuEngine.getAgeState(saju, age, solarMonthIdx, { candidateIndex: selectedCandidateIdx }),
+    [saju, age, solarMonthIdx, selectedCandidateIdx]
   );
 
   // 캔버스에 전달할 최종 기후 상태
@@ -1803,6 +1936,77 @@ function App() {
                   </span>
                 </div>
 
+                {/* 기산점 1차 후보 (이전 1개 · 이후 2개) */}
+                {ageState.startPoint?.candidates?.length > 0 && (
+                  <div className="mt-2.5 pt-2 border-t border-white/10 space-y-1.5">
+                    <div className="flex items-center justify-between text-[10px] text-slate-400">
+                      <span>기산점 후보 (이전 1 · 이후 2)</span>
+                      <span className="text-slate-500">클릭하여 전환 / 이동</span>
+                    </div>
+                    {ageState.startPoint.candidates.map((c) => {
+                      const isSelected = c.index === selectedCandidateIdx;
+                      return (
+                        <div
+                          key={c.key}
+                          className={`flex flex-wrap items-center gap-1.5 px-2 py-1.5 rounded-lg border text-[11px] transition ${
+                            isSelected
+                              ? 'bg-sky-500/20 border-sky-400/60'
+                              : 'bg-slate-900/65 border-white/10 hover:border-white/25'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setSelectedCandidateIdx(c.index)}
+                            className={`px-1.5 py-0.5 rounded font-black text-[11px] transition ${
+                              isSelected
+                                ? 'bg-sky-400 text-slate-950'
+                                : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+                            }`}
+                          >
+                            {c.index === 0 ? '①' : '②'} {c.text}
+                          </button>
+
+                          {c.years.before.map((y) => (
+                            <span
+                              key={y.year}
+                              className="px-1.5 py-0.5 rounded bg-slate-800/80 text-slate-400 text-[10px]"
+                              title={`출생 전 ${Math.abs(y.ageDiff)}년`}
+                            >
+                              {y.year}({y.ageDiff})
+                            </span>
+                          ))}
+
+                          <span className="text-slate-600 text-[10px]">|</span>
+
+                          {c.years.after.map((y) => {
+                            const canJump = y.ageDiff >= 0 && y.ageDiff <= 100;
+                            return (
+                              <button
+                                key={y.year}
+                                type="button"
+                                disabled={!canJump}
+                                onClick={() => {
+                                  setSelectedCandidateIdx(c.index);
+                                  setIsAutoTravel(false);
+                                  setAge(y.ageDiff);
+                                }}
+                                title={canJump ? `${y.year}년(${y.ageDiff}세)로 이동` : '0~100세 범위 밖'}
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold transition ${
+                                  canJump
+                                    ? 'bg-sky-500/25 text-sky-100 hover:bg-sky-400 hover:text-slate-950 cursor-pointer'
+                                    : 'bg-slate-800/60 text-slate-400 cursor-default'
+                                }`}
+                              >
+                                {y.year}({y.ageDiff}세)
+                              </button>
+                            );
+                          })}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-3 text-xs text-slate-200">
                   <span>🌡️ 체감 <b>{activeClimate.temp}°C</b></span>
                   <span>💨 풍속 <b>{Math.round(activeClimate.wind)} km/h</b></span>
@@ -1936,6 +2140,8 @@ function App() {
           person={activePerson}
           saju={saju}
           currentAge={age}
+          selectedCandidateIdx={selectedCandidateIdx}
+          onSelectCandidate={(idx) => setSelectedCandidateIdx(idx)}
           onJumpAge={(targetAge) => {
             setIsAutoTravel(false);
             setAge(targetAge);
