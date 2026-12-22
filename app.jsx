@@ -1,0 +1,1910 @@
+/* ============================================================================
+ * 운명 파노라마 v1.0 — 사주 8자 엔진 & 자연순환 시뮬레이터 (GitHub Pages용 app.jsx)
+ * - 1차 만세력 엔진: 태양 황경(Meeus 근사) 기반 12절기 입절, 진태양시(-30분), 야자시,
+ *   4주 8자, 십신, 오행 분포, 10년 대운(순행/역행), 세운, 월운, 지지 충 판별
+ * - 인물 DB: localStorage 저장/불러오기/수정/삭제 + JSON 내보내기/가져오기
+ * - 시네마틱 2D 파노라마 캔버스: 사계절·체감온도·바람 물리·자연음 합성
+ * ============================================================================ */
+
+const { useState, useEffect, useRef, useMemo, useCallback } = React;
+
+// ============================================================================
+// 1. 사주 명리 상수 및 천문 절기 엔진 (SajuEngine)
+// ============================================================================
+const STEMS = ['갑', '을', '병', '정', '무', '기', '경', '신', '임', '계'];
+const STEMS_HANJA = ['甲', '乙', '丙', '丁', '戊', '己', '庚', '辛', '壬', '癸'];
+const BRANCHES = ['자', '축', '인', '묘', '진', '사', '오', '미', '신', '유', '술', '해'];
+const BRANCHES_HANJA = ['子', '丑', '寅', '卯', '辰', '巳', '午', '未', '申', '酉', '戌', '亥'];
+
+// 오행 인덱스: 0=목, 1=화, 2=토, 3=금, 4=수
+const ELEMENTS = ['목', '화', '토', '금', '수'];
+const ELEMENT_HANJA = ['木', '火', '土', '金', '水'];
+const STEM_ELEMENT = [0, 0, 1, 1, 2, 2, 3, 3, 4, 4];
+const BRANCH_ELEMENT = [4, 2, 0, 0, 2, 1, 1, 2, 3, 3, 2, 4];
+// 지지 본기 천간 인덱스 (십신 계산용)
+const BRANCH_MAIN_STEM = [9, 5, 0, 1, 4, 2, 3, 5, 6, 7, 4, 8];
+
+const ELEMENT_STYLE = {
+  0: { bg: 'bg-emerald-500/25', border: 'border-emerald-400/60', text: 'text-emerald-200', hex: '#34d399', label: '목(木)' },
+  1: { bg: 'bg-rose-500/25', border: 'border-rose-400/60', text: 'text-rose-200', hex: '#fb7185', label: '화(火)' },
+  2: { bg: 'bg-amber-500/25', border: 'border-amber-400/60', text: 'text-amber-200', hex: '#fbbf24', label: '토(土)' },
+  3: { bg: 'bg-slate-200/20', border: 'border-slate-300/60', text: 'text-slate-100', hex: '#e2e8f0', label: '금(金)' },
+  4: { bg: 'bg-sky-500/25', border: 'border-sky-400/60', text: 'text-sky-200', hex: '#38bdf8', label: '수(水)' },
+};
+
+const SIPSIN_TABLE = [
+  ['비견', '겁재'],
+  ['식신', '상관'],
+  ['편재', '정재'],
+  ['편관', '정관'],
+  ['편인', '정인'],
+];
+
+// 12절기 정보 (인월=0 ~ 축월=11)
+const SOLAR_TERMS_12 = [
+  { idx: 0, name: '입춘', branch: 2, lon: 315, approxMonth: 2, approxDay: 4, season: 'spring' },
+  { idx: 1, name: '경칩', branch: 3, lon: 345, approxMonth: 3, approxDay: 6, season: 'spring' },
+  { idx: 2, name: '청명', branch: 4, lon: 15, approxMonth: 4, approxDay: 5, season: 'spring' },
+  { idx: 3, name: '입하', branch: 5, lon: 45, approxMonth: 5, approxDay: 6, season: 'summer' },
+  { idx: 4, name: '망종', branch: 6, lon: 75, approxMonth: 6, approxDay: 6, season: 'summer' },
+  { idx: 5, name: '소서', branch: 7, lon: 105, approxMonth: 7, approxDay: 7, season: 'summer' },
+  { idx: 6, name: '입추', branch: 8, lon: 135, approxMonth: 8, approxDay: 8, season: 'autumn' },
+  { idx: 7, name: '백로', branch: 9, lon: 165, approxMonth: 9, approxDay: 8, season: 'autumn' },
+  { idx: 8, name: '한로', branch: 10, lon: 195, approxMonth: 10, approxDay: 8, season: 'autumn' },
+  { idx: 9, name: '입동', branch: 11, lon: 225, approxMonth: 11, approxDay: 7, season: 'winter' },
+  { idx: 10, name: '대설', branch: 0, lon: 255, approxMonth: 12, approxDay: 7, season: 'winter' },
+  { idx: 11, name: '소한', branch: 1, lon: 285, approxMonth: 1, approxDay: 6, season: 'winter' },
+];
+
+// Meeus 근사식: UTC ms -> 태양 황경(도, 0~360)
+function getSolarLongitude(utcMs) {
+  const jd = utcMs / 86400000 + 2440587.5;
+  const T = (jd - 2451545.0) / 36525.0;
+  let L0 = 280.46646 + 36000.76983 * T + 0.0003032 * T * T;
+  L0 = ((L0 % 360) + 360) % 360;
+  let M = 357.52911 + 35999.05029 * T - 0.0001537 * T * T;
+  const Mrad = (M * Math.PI) / 180;
+  const C =
+    (1.914602 - 0.004817 * T - 0.000014 * T * T) * Math.sin(Mrad) +
+    (0.019993 - 0.000101 * T) * Math.sin(2 * Mrad) +
+    0.000289 * Math.sin(3 * Mrad);
+  const trueLon = L0 + C;
+  const omega = 125.04 - 1934.136 * T;
+  const apparentLon = trueLon - 0.00569 - 0.00478 * Math.sin((omega * Math.PI) / 180);
+  return ((apparentLon % 360) + 360) % 360;
+}
+
+// 특정 연도의 절기 입절 UTC ms 계산 (뉴턴-랩슨 반복)
+const solarTermCache = {};
+function findSolarTermUTC(year, targetLon, approxMonth, approxDay) {
+  const key = `${year}_${targetLon}`;
+  if (solarTermCache[key]) return solarTermCache[key];
+
+  let ms = Date.UTC(year, approxMonth - 1, approxDay, 0, 0, 0);
+  for (let i = 0; i < 12; i++) {
+    const lon = getSolarLongitude(ms);
+    let diff = targetLon - lon;
+    if (diff > 180) diff -= 360;
+    if (diff < -180) diff += 360;
+    if (Math.abs(diff) < 0.0001) break;
+    // 태양은 하루 약 0.9856도 이동
+    ms += (diff / 0.985647) * 86400000;
+  }
+  solarTermCache[key] = ms;
+  return ms;
+}
+
+function getSipsin(dayStemIdx, targetStemIdx) {
+  const rel = (((targetStemIdx >> 1) - (dayStemIdx >> 1)) % 5 + 5) % 5;
+  const diffYY = (dayStemIdx % 2) !== (targetStemIdx % 2) ? 1 : 0;
+  return SIPSIN_TABLE[rel][diffYY];
+}
+
+function isChung(b1, b2) {
+  return Math.abs(b1 - b2) === 6;
+}
+
+function getYearSolarTermsKST(year) {
+  // 해당 양력 연도의 12절기 목록 (소한 포함, 시간순 정렬)
+  const list = [
+    { ...SOLAR_TERMS_12[11], utc: findSolarTermUTC(year, 285, 1, 6), sajuYearOffset: -1 }, // 1월 소한
+    ...SOLAR_TERMS_12.slice(0, 11).map((t) => ({
+      ...t,
+      utc: findSolarTermUTC(year, t.lon, t.approxMonth, t.approxDay),
+      sajuYearOffset: 0,
+    })),
+  ];
+  return list;
+}
+
+const SajuEngine = {
+  calculate({ birthDate, birthTime, gender = 'M', adjust30min = true, useYajasi = false, unknownTime = false }) {
+    if (!birthDate) return null;
+    const [y, m, d] = birthDate.split('-').map(Number);
+    let hh = 12, mm = 0;
+    if (!unknownTime && birthTime) {
+      const parts = birthTime.split(':').map(Number);
+      hh = parts[0] || 0;
+      mm = parts[1] || 0;
+    }
+
+    // 입력 KST(UTC+9) -> UTC ms 변환
+    let kstMs = Date.UTC(y, m - 1, d, hh, mm, 0);
+    if (!unknownTime && adjust30min) {
+      kstMs -= 30 * 60 * 1000; // 진태양시 보정 (-30분)
+    }
+    const utcMs = kstMs - 9 * 3600 * 1000;
+
+    // 보정된 KST 날짜/시간 추출
+    const kstDate = new Date(kstMs);
+    const cy = kstDate.getUTCFullYear();
+    const cm = kstDate.getUTCMonth() + 1;
+    const cd = kstDate.getUTCDate();
+    const ch = kstDate.getUTCHours();
+
+    // 1. 입춘 및 12절기 비교
+    const ipchunUtc = findSolarTermUTC(cy, 315, 2, 4);
+    const isBeforeIpchun = utcMs < ipchunUtc;
+    const sajuYear = isBeforeIpchun ? cy - 1 : cy;
+
+    // 년주
+    const yStem = ((sajuYear - 4) % 10 + 10) % 10;
+    const yBranch = ((sajuYear - 4) % 12 + 12) % 12;
+
+    // 월주 (이전/현재/다음 절기 탐색)
+    const termsPrev = getYearSolarTermsKST(cy - 1);
+    const termsCurr = getYearSolarTermsKST(cy);
+    const termsNext = getYearSolarTermsKST(cy + 1);
+    const allTerms = [...termsPrev, ...termsCurr, ...termsNext].sort((a, b) => a.utc - b.utc);
+
+    let currentTermIdx = 0;
+    for (let i = 0; i < allTerms.length; i++) {
+      if (allTerms[i].utc <= utcMs) currentTermIdx = i;
+      else break;
+    }
+    const currTerm = allTerms[currentTermIdx];
+    const nextTerm = allTerms[currentTermIdx + 1] || currTerm;
+
+    const mOrder = currTerm.idx; // 인월=0 ~ 축월=11
+    const mBranch = (mOrder + 2) % 12;
+    const mStem = (((yStem % 5) * 2 + 2) + mOrder) % 10;
+
+    // 일주 (2000-01-01 = 무오일, 인덱스 54)
+    let dayTargetUtc = Date.UTC(cy, cm - 1, cd);
+    if (!unknownTime && ch === 23 && !useYajasi) {
+      dayTargetUtc += 86400000;
+    }
+    const baseUtc = Date.UTC(2000, 0, 1);
+    const diffDays = Math.round((dayTargetUtc - baseUtc) / 86400000);
+    const dayGanji = ((54 + diffDays) % 60 + 60) % 60;
+    const dStem = dayGanji % 10;
+    const dBranch = dayGanji % 12;
+
+    // 시주
+    let hStem = null, hBranch = null;
+    if (!unknownTime) {
+      hBranch = Math.floor((ch + 1) / 2) % 12;
+      const stemBase = ch === 23 && useYajasi ? (dStem + 1) % 10 : dStem;
+      hStem = (((stemBase % 5) * 2) + hBranch) % 10;
+    }
+
+    const pillars = {
+      hour: unknownTime
+        ? null
+        : {
+            stem: hStem,
+            branch: hBranch,
+            stemChar: STEMS[hStem],
+            branchChar: BRANCHES[hBranch],
+            stemHanja: STEMS_HANJA[hStem],
+            branchHanja: BRANCHES_HANJA[hBranch],
+            stemEl: STEM_ELEMENT[hStem],
+            branchEl: BRANCH_ELEMENT[hBranch],
+            stemSipsin: getSipsin(dStem, hStem),
+            branchSipsin: getSipsin(dStem, BRANCH_MAIN_STEM[hBranch]),
+          },
+      day: {
+        stem: dStem,
+        branch: dBranch,
+        stemChar: STEMS[dStem],
+        branchChar: BRANCHES[dBranch],
+        stemHanja: STEMS_HANJA[dStem],
+        branchHanja: BRANCHES_HANJA[dBranch],
+        stemEl: STEM_ELEMENT[dStem],
+        branchEl: BRANCH_ELEMENT[dBranch],
+        stemSipsin: '일간(나)',
+        branchSipsin: getSipsin(dStem, BRANCH_MAIN_STEM[dBranch]),
+      },
+      month: {
+        stem: mStem,
+        branch: mBranch,
+        stemChar: STEMS[mStem],
+        branchChar: BRANCHES[mBranch],
+        stemHanja: STEMS_HANJA[mStem],
+        branchHanja: BRANCHES_HANJA[mBranch],
+        stemEl: STEM_ELEMENT[mStem],
+        branchEl: BRANCH_ELEMENT[mBranch],
+        stemSipsin: getSipsin(dStem, mStem),
+        branchSipsin: getSipsin(dStem, BRANCH_MAIN_STEM[mBranch]),
+      },
+      year: {
+        stem: yStem,
+        branch: yBranch,
+        stemChar: STEMS[yStem],
+        branchChar: BRANCHES[yBranch],
+        stemHanja: STEMS_HANJA[yStem],
+        branchHanja: BRANCHES_HANJA[yBranch],
+        stemEl: STEM_ELEMENT[yStem],
+        branchEl: BRANCH_ELEMENT[yBranch],
+        stemSipsin: getSipsin(dStem, yStem),
+        branchSipsin: getSipsin(dStem, BRANCH_MAIN_STEM[yBranch]),
+      },
+    };
+
+    // 오행 분포
+    const elCounts = [0, 0, 0, 0, 0];
+    ['year', 'month', 'day', 'hour'].forEach((k) => {
+      if (pillars[k]) {
+        elCounts[pillars[k].stemEl] += 1;
+        elCounts[pillars[k].branchEl] += 1;
+      }
+    });
+
+    // 대운 계산 (순행/역행 + 대운수)
+    const isYangYear = yStem % 2 === 0;
+    const isForward = (isYangYear && gender === 'M') || (!isYangYear && gender === 'F');
+    const diffMs = isForward ? nextTerm.utc - utcMs : utcMs - currTerm.utc;
+    const diffDaysForDaeun = Math.max(0, diffMs / 86400000);
+    const daeunStartAge = Math.max(1, Math.min(10, Math.round(diffDaysForDaeun / 3) || 1));
+
+    const daeunList = [];
+    for (let i = 1; i <= 10; i++) {
+      const dir = isForward ? i : -i;
+      const ds = ((mStem + dir) % 10 + 10) % 10;
+      const db = ((mBranch + dir) % 12 + 12) % 12;
+      const startAge = daeunStartAge + (i - 1) * 10;
+      daeunList.push({
+        index: i,
+        startAge,
+        endAge: startAge + 9,
+        startYear: y + startAge - 1,
+        stem: ds,
+        branch: db,
+        text: STEMS[ds] + BRANCHES[db],
+        hanja: STEMS_HANJA[ds] + BRANCHES_HANJA[db],
+        stemEl: STEM_ELEMENT[ds],
+        branchEl: BRANCH_ELEMENT[db],
+        stemSipsin: getSipsin(dStem, ds),
+        branchSipsin: getSipsin(dStem, BRANCH_MAIN_STEM[db]),
+      });
+    }
+
+    // 자연순환 60년 기산 위상 (월지 계절 + 일간 오행 기반 초기 위상 0~59)
+    const naturalStartPhase = ((mOrder * 5) + (dStem * 2)) % 60;
+
+    return {
+      birthYear: y,
+      sajuYear,
+      gender,
+      isForward,
+      daeunStartAge,
+      termName: currTerm.name,
+      pillars,
+      elCounts,
+      daeunList,
+      naturalStartPhase,
+    };
+  },
+
+  getAgeState(saju, age, solarMonthIdx) {
+    if (!saju) return null;
+    const currentYear = saju.birthYear + Math.max(0, Math.round(age));
+    const seunStem = ((currentYear - 4) % 10 + 10) % 10;
+    const seunBranch = ((currentYear - 4) % 12 + 12) % 12;
+
+    // 해당 나이의 대운
+    let daeun = saju.daeunList[0];
+    for (const d of saju.daeunList) {
+      if (age >= d.startAge) daeun = d;
+    }
+
+    // 해당 절기월(0=입춘/인월 ~ 11=소한/축월)의 월운
+    const mIdx = ((solarMonthIdx % 12) + 12) % 12;
+    const wolStem = (((seunStem % 5) * 2 + 2) + mIdx) % 10;
+    const wolBranch = (mIdx + 2) % 12;
+    const termInfo = SOLAR_TERMS_12[mIdx];
+
+    // 60년 자연순환 위상 (0~59)
+    const phase60 = ((saju.naturalStartPhase + age) % 60 + 60) % 60;
+    let cyclePhase = '봄 · 생(生)';
+    let cycleSeason = 'spring';
+    if (phase60 >= 15 && phase60 < 30) {
+      cyclePhase = '여름 · 장(長)';
+      cycleSeason = 'summer';
+    } else if (phase60 >= 30 && phase60 < 45) {
+      cyclePhase = '가을 · 수(收)';
+      cycleSeason = 'autumn';
+    } else if (phase60 >= 45) {
+      cyclePhase = '겨울 · 장(藏)';
+      cycleSeason = 'winter';
+    }
+
+    // 지지 충(沖) 판별 (세운/월운이 원국 월지·일지 또는 대운 지지와 충하는지)
+    const chungTargets = [saju.pillars.day.branch, saju.pillars.month.branch, daeun.branch];
+    const hasSeunChung = chungTargets.some((b) => isChung(b, seunBranch));
+    const hasWolChung = isChung(saju.pillars.day.branch, wolBranch);
+
+    // 체감 온도 & 풍속 산출 (자연순환 계절 + 절기월 + 대운/세운 오행 반영)
+    const seasonBaseTemp = { spring: 15, summer: 31, autumn: 12, winter: -7 };
+    const monthBaseTemp = [4, 10, 16, 22, 27, 32, 28, 21, 13, 5, -3, -9][mIdx];
+    const elTempMod = [1, 5, 0, -2, -5]; // 목·화·토·금·수
+    const temp = Math.round(
+      seasonBaseTemp[cycleSeason] * 0.52 +
+        monthBaseTemp * 0.36 +
+        elTempMod[daeun.branchEl] * 0.6 +
+        elTempMod[seunBranch ? BRANCH_ELEMENT[seunBranch] : 0] * 0.4
+    );
+
+    let wind = 8 + (hasSeunChung ? 26 : 0) + (hasWolChung ? 14 : 0);
+    if (cycleSeason === 'winter') wind += 9;
+    if (cycleSeason === 'autumn') wind += 6;
+
+    // 체감 분위기 문장
+    let moodTitle = '평온한 순환의 시기';
+    let moodDesc = '계절의 리듬에 맞춰 꾸준히 씨앗을 가꾸기 좋은 안정적인 기류입니다.';
+    if (hasSeunChung) {
+      moodTitle = '강풍 · 변동과 돌파의 기류';
+      moodDesc = `올해 세운(${STEMS[seunStem]}${BRANCHES[seunBranch]})에 충(沖)이 걸려 변화의 바람이 강합니다. 무리한 확장보다 방향 점검과 유연한 대응이 유리합니다.`;
+    } else if (temp <= 1) {
+      moodTitle = '한겨울 · 저장과 내실의 시간';
+      moodDesc = '차가운 공기가 감도는 저장기입니다. 바깥 원정보다 체력 회복, 지식 축적, 다음 봄을 위한 설계에 보너스가 붙습니다.';
+    } else if (temp >= 26) {
+      moodTitle = '한여름 · 확장과 과열 경계';
+      moodDesc = '태양 에너지가 정점에 달한 성장기입니다. 추진력과 성과가 극대화되지만 체력·멘탈 과열 관리가 핵심 변수입니다.';
+    } else if (cycleSeason === 'autumn') {
+      moodTitle = '가을 · 수확과 가지치기';
+      moodDesc = '선선한 바람 속에 결실을 거두는 시기입니다. 그동안 벌여둔 일을 자산화하고 불필요한 가지를 정리할 때입니다.';
+    } else if (cycleSeason === 'spring') {
+      moodTitle = '봄 · 탐색과 파종의 아침';
+      moodDesc = '안개가 걷히고 새싹이 돋는 오르막입니다. 작은 시도와 새로운 배움, 인맥의 씨앗을 뿌리기에 최적의 날씨입니다.';
+    }
+
+    return {
+      age: Math.round(age),
+      currentYear,
+      daeun,
+      seun: {
+        stem: seunStem,
+        branch: seunBranch,
+        text: STEMS[seunStem] + BRANCHES[seunBranch],
+        hanja: STEMS_HANJA[seunStem] + BRANCHES_HANJA[seunBranch],
+        stemEl: STEM_ELEMENT[seunStem],
+        branchEl: BRANCH_ELEMENT[seunBranch],
+        sipsin: getSipsin(saju.pillars.day.stem, seunStem),
+      },
+      wolun: {
+        stem: wolStem,
+        branch: wolBranch,
+        text: STEMS[wolStem] + BRANCHES[wolBranch],
+        termName: termInfo.name,
+        monthIdx: mIdx,
+      },
+      phase60,
+      cyclePhase,
+      cycleSeason,
+      hasSeunChung,
+      hasWolChung,
+      temp,
+      wind,
+      moodTitle,
+      moodDesc,
+    };
+  },
+};
+
+// ============================================================================
+// 2. 인물 저장소 (PersonDB — localStorage + JSON Export/Import)
+// ============================================================================
+const STORAGE_KEY = 'fate_panorama_people_v1';
+
+const DEFAULT_PEOPLE = [
+  {
+    id: 'preset-winter-tree',
+    name: '겨울 큰나무 (샘플)',
+    birthDate: '1986-12-18',
+    birthTime: '06:30',
+    gender: 'M',
+    adjust30min: true,
+    useYajasi: false,
+    unknownTime: false,
+    memo: '한겨울 자월(子月)의 큰나무 기운. 내실과 축적 후 봄 대운에서 크게 개화하는 흐름.',
+    createdAt: '2026-01-01T00:00:00Z',
+  },
+  {
+    id: 'preset-spring-sun',
+    name: '봄의 태양 (샘플)',
+    birthDate: '1992-03-21',
+    birthTime: '11:45',
+    gender: 'F',
+    adjust30min: true,
+    useYajasi: false,
+    unknownTime: false,
+    memo: '춘분 무렵 따뜻한 묘월(卯月)의 밝은 기운. 탐색과 확장이 활발한 에너지.',
+    createdAt: '2026-01-02T00:00:00Z',
+  },
+  {
+    id: 'preset-autumn-gem',
+    name: '가을 보석 (샘플)',
+    birthDate: '1979-09-25',
+    birthTime: '17:20',
+    gender: 'M',
+    adjust30min: true,
+    useYajasi: false,
+    unknownTime: false,
+    memo: '청명한 유월(酉月)의 수확과 결단 기운. 정교한 구조화·분석에 강점.',
+    createdAt: '2026-01-03T00:00:00Z',
+  },
+];
+
+const PersonDB = {
+  loadAll() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(DEFAULT_PEOPLE));
+        return DEFAULT_PEOPLE;
+      }
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) && parsed.length > 0 ? parsed : DEFAULT_PEOPLE;
+    } catch {
+      return DEFAULT_PEOPLE;
+    }
+  },
+  saveAll(list) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+    } catch (e) {
+      console.error('저장 실패:', e);
+    }
+  },
+};
+
+// ============================================================================
+// 3. 시네마틱 2D 파노라마 캔버스 (살아 숨 쉬는 사계절 풍경)
+// ============================================================================
+const CLIMATE_PRESETS = {
+  auto: { label: '🧭 사주 자동', season: null },
+  winter: { label: '❄️ 겨울·춥다', season: 'winter', temp: -11, wind: 22, chung: false },
+  spring: { label: '🌸 봄·따뜻하다', season: 'spring', temp: 17, wind: 9, chung: false },
+  summer: { label: '🔥 여름·덥다', season: 'summer', temp: 34, wind: 7, chung: false },
+  autumn: { label: '🍂 가을·서늘', season: 'autumn', temp: 11, wind: 16, chung: false },
+  storm: { label: '💨 강풍·충(沖)', season: 'autumn', temp: 7, wind: 46, chung: true },
+};
+
+function lerp(a, b, t) {
+  return a + (b - a) * t;
+}
+
+function lerpColor(c1, c2, t) {
+  const r = Math.round(lerp(c1[0], c2[0], t));
+  const g = Math.round(lerp(c1[1], c2[1], t));
+  const b = Math.round(lerp(c1[2], c2[2], t));
+  return `rgb(${r},${g},${b})`;
+}
+
+const SEASON_PALETTES = {
+  winter: {
+    skyTop: [8, 16, 36],
+    skyMid: [22, 42, 76],
+    skyBot: [68, 102, 142],
+    mtFar: [30, 48, 78],
+    mtMid: [45, 68, 102],
+    groundTop: [208, 226, 244],
+    groundBot: [148, 178, 210],
+    treeColor: [44, 68, 92],
+    foliage: [215, 232, 248],
+  },
+  spring: {
+    skyTop: [46, 118, 198],
+    skyMid: [118, 184, 232],
+    skyBot: [252, 222, 206],
+    mtFar: [86, 128, 164],
+    mtMid: [62, 118, 108],
+    groundTop: [82, 162, 102],
+    groundBot: [42, 102, 68],
+    treeColor: [78, 54, 44],
+    foliage: [252, 188, 208],
+  },
+  summer: {
+    skyTop: [14, 96, 196],
+    skyMid: [54, 158, 236],
+    skyBot: [188, 232, 248],
+    mtFar: [48, 118, 128],
+    mtMid: [32, 116, 84],
+    groundTop: [54, 148, 74],
+    groundBot: [24, 86, 48],
+    treeColor: [64, 46, 32],
+    foliage: [42, 158, 76],
+  },
+  autumn: {
+    skyTop: [58, 42, 86],
+    skyMid: [168, 86, 74],
+    skyBot: [244, 176, 102],
+    mtFar: [104, 66, 74],
+    mtMid: [132, 68, 52],
+    groundTop: [176, 108, 52],
+    groundBot: [96, 52, 30],
+    treeColor: [68, 42, 30],
+    foliage: [226, 108, 46],
+  },
+};
+
+function PanoramaCanvas({ climate, age, onScrubAge }) {
+  const canvasRef = useRef(null);
+  const stateRef = useRef({
+    target: climate,
+    curr: { temp: 15, wind: 10, winter: 0, spring: 1, summer: 0, autumn: 0, chung: 0 },
+    age: age,
+    scrollX: age * 38,
+    particles: [],
+    stars: [],
+    birds: [],
+    lightning: 0,
+    isDragging: false,
+    lastX: 0,
+  });
+
+  useEffect(() => {
+    stateRef.current.target = climate;
+  }, [climate]);
+
+  useEffect(() => {
+    stateRef.current.age = age;
+  }, [age]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    let animId;
+
+    const initEntities = (w, h) => {
+      const s = stateRef.current;
+      s.stars = Array.from({ length: 110 }, () => ({
+        x: Math.random() * w,
+        y: Math.random() * h * 0.55,
+        r: Math.random() * 1.6 + 0.4,
+        phase: Math.random() * Math.PI * 2,
+      }));
+      s.particles = Array.from({ length: 140 }, () => ({
+        x: Math.random() * w,
+        y: Math.random() * h,
+        vx: (Math.random() - 0.5) * 1.5,
+        vy: Math.random() * 1.8 + 0.6,
+        size: Math.random() * 4 + 2,
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 0.08,
+      }));
+      s.birds = Array.from({ length: 7 }, (_, i) => ({
+        x: Math.random() * w,
+        y: h * (0.16 + Math.random() * 0.18),
+        speed: 0.7 + Math.random() * 0.6,
+        wing: i * 0.8,
+      }));
+    };
+
+    const resize = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = window.innerWidth * dpr;
+      canvas.height = window.innerHeight * dpr;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      initEntities(window.innerWidth, window.innerHeight);
+    };
+    resize();
+    window.addEventListener('resize', resize);
+
+    const blendRGB = (key, weights) => {
+      const seasons = ['winter', 'spring', 'summer', 'autumn'];
+      let r = 0, g = 0, b = 0;
+      for (const sn of seasons) {
+        const w = weights[sn];
+        const col = SEASON_PALETTES[sn][key];
+        r += col[0] * w;
+        g += col[1] * w;
+        b += col[2] * w;
+      }
+      return `rgb(${Math.round(r)},${Math.round(g)},${Math.round(b)})`;
+    };
+
+    let t = 0;
+    const render = () => {
+      t += 0.016;
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const s = stateRef.current;
+      const tgt = s.target;
+
+      // 계절 가중치 부드러운 보간 (타임랩스 전환 효과)
+      const targetWeights = {
+        winter: tgt.season === 'winter' ? 1 : 0,
+        spring: tgt.season === 'spring' ? 1 : 0,
+        summer: tgt.season === 'summer' ? 1 : 0,
+        autumn: tgt.season === 'autumn' ? 1 : 0,
+      };
+      s.curr.winter = lerp(s.curr.winter, targetWeights.winter, 0.04);
+      s.curr.spring = lerp(s.curr.spring, targetWeights.spring, 0.04);
+      s.curr.summer = lerp(s.curr.summer, targetWeights.summer, 0.04);
+      s.curr.autumn = lerp(s.curr.autumn, targetWeights.autumn, 0.04);
+      s.curr.temp = lerp(s.curr.temp, tgt.temp, 0.05);
+      s.curr.wind = lerp(s.curr.wind, tgt.wind, 0.05);
+      s.curr.chung = lerp(s.curr.chung, tgt.chung ? 1 : 0, 0.05);
+      s.scrollX = lerp(s.scrollX, s.age * 42, 0.08);
+
+      const weights = {
+        winter: s.curr.winter,
+        spring: s.curr.spring,
+        summer: s.curr.summer,
+        autumn: s.curr.autumn,
+      };
+      const sumW = weights.winter + weights.spring + weights.summer + weights.autumn || 1;
+      Object.keys(weights).forEach((k) => (weights[k] /= sumW));
+
+      // 1. 하늘 그라데이션
+      const skyGrad = ctx.createLinearGradient(0, 0, 0, h * 0.78);
+      skyGrad.addColorStop(0, blendRGB('skyTop', weights));
+      skyGrad.addColorStop(0.55, blendRGB('skyMid', weights));
+      skyGrad.addColorStop(1, blendRGB('skyBot', weights));
+      ctx.fillStyle = skyGrad;
+      ctx.fillRect(0, 0, w, h);
+
+      // 2. 겨울 밤하늘 별 & 오로라
+      if (weights.winter > 0.15) {
+        ctx.save();
+        for (const st of s.stars) {
+          const alpha = weights.winter * (0.4 + 0.6 * Math.sin(t * 2 + st.phase));
+          ctx.fillStyle = `rgba(235, 248, 255, ${alpha.toFixed(2)})`;
+          ctx.beginPath();
+          ctx.arc(st.x, st.y, st.r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        // 오로라 리본
+        for (let band = 0; band < 2; band++) {
+          ctx.beginPath();
+          const baseY = h * (0.18 + band * 0.08);
+          for (let x = 0; x <= w; x += 24) {
+            const y = baseY + Math.sin(x * 0.005 + t * 0.7 + band * 2) * 28 + Math.cos(x * 0.012 - t * 0.5) * 14;
+            if (x === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.lineTo(w, baseY + 110);
+          ctx.lineTo(0, baseY + 110);
+          ctx.closePath();
+          const aurGrad = ctx.createLinearGradient(0, baseY - 30, 0, baseY + 110);
+          aurGrad.addColorStop(0, `rgba(56, 232, 188, ${(0.24 * weights.winter).toFixed(3)})`);
+          aurGrad.addColorStop(0.5, `rgba(96, 165, 250, ${(0.16 * weights.winter).toFixed(3)})`);
+          aurGrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+          ctx.fillStyle = aurGrad;
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      // 3. 태양 / 달 & 빛내림(God Rays)
+      const sunX = w * 0.76 - (s.scrollX % 200) * 0.1;
+      const sunY = h * (0.2 + weights.winter * 0.06 + weights.autumn * 0.14);
+      if (weights.summer > 0.15 || weights.spring > 0.15 || weights.autumn > 0.15) {
+        const sunPower = Math.max(weights.summer, weights.spring * 0.8, weights.autumn * 0.85);
+        const sunRadius = 36 + weights.summer * 22;
+        const glow = ctx.createRadialGradient(sunX, sunY, 6, sunX, sunY, sunRadius * 5.2);
+        glow.addColorStop(0, `rgba(255, 250, 224, ${(0.95 * sunPower).toFixed(2)})`);
+        glow.addColorStop(0.25, `rgba(255, 210, 128, ${(0.45 * sunPower).toFixed(2)})`);
+        glow.addColorStop(1, 'rgba(255, 190, 90, 0)');
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(sunX, sunY, sunRadius * 5.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 봄·여름 대각선 빛내림
+        if (weights.spring + weights.summer > 0.25) {
+          ctx.save();
+          ctx.globalCompositeOperation = 'screen';
+          for (let r = 0; r < 4; r++) {
+            const rayGrad = ctx.createLinearGradient(sunX, sunY, sunX - 240 - r * 110, h * 0.85);
+            rayGrad.addColorStop(0, `rgba(255, 248, 214, ${(0.14 * (weights.spring + weights.summer)).toFixed(3)})`);
+            rayGrad.addColorStop(1, 'rgba(255, 248, 214, 0)');
+            ctx.fillStyle = rayGrad;
+            ctx.beginPath();
+            ctx.moveTo(sunX - 10, sunY);
+            ctx.lineTo(sunX + 20, sunY);
+            ctx.lineTo(sunX - 180 - r * 120, h * 0.9);
+            ctx.lineTo(sunX - 280 - r * 120, h * 0.9);
+            ctx.closePath();
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+      }
+
+      // 4. 원경 · 중경 산맥 (패럴랙스 스크롤)
+      const drawMountains = (speed, baseH, amp, freq, color, snowCap) => {
+        ctx.beginPath();
+        ctx.moveTo(0, h);
+        for (let x = 0; x <= w; x += 14) {
+          const wx = x + s.scrollX * speed;
+          const y =
+            h * baseH -
+            Math.sin(wx * freq) * amp -
+            Math.cos(wx * freq * 2.1) * (amp * 0.42) -
+            Math.sin(wx * freq * 0.45) * (amp * 0.55);
+          ctx.lineTo(x, y);
+        }
+        ctx.lineTo(w, h);
+        ctx.closePath();
+        ctx.fillStyle = color;
+        ctx.fill();
+
+        if (snowCap > 0.25) {
+          ctx.strokeStyle = `rgba(236, 246, 255, ${(0.55 * snowCap).toFixed(2)})`;
+          ctx.lineWidth = 3;
+          ctx.stroke();
+        }
+      };
+
+      drawMountains(0.18, 0.62, 68, 0.0032, blendRGB('mtFar', weights), weights.winter);
+      drawMountains(0.38, 0.7, 52, 0.0048, blendRGB('mtMid', weights), weights.winter * 0.7);
+
+      // 5. 겨울 결빙 호수 / 여름 아지랑이 수면
+      const horizonY = h * 0.73;
+      const lakeGrad = ctx.createLinearGradient(0, horizonY, 0, h * 0.84);
+      if (weights.winter > 0.4) {
+        lakeGrad.addColorStop(0, `rgba(146, 198, 238, ${(0.55 * weights.winter).toFixed(2)})`);
+        lakeGrad.addColorStop(1, `rgba(210, 234, 252, ${(0.75 * weights.winter).toFixed(2)})`);
+      } else {
+        lakeGrad.addColorStop(0, 'rgba(56, 128, 176, 0.25)');
+        lakeGrad.addColorStop(1, 'rgba(30, 82, 124, 0.15)');
+      }
+      ctx.fillStyle = lakeGrad;
+      ctx.fillRect(0, horizonY, w, h * 0.12);
+
+      // 6. 전경 대지 (언덕)
+      const groundGrad = ctx.createLinearGradient(0, h * 0.74, 0, h);
+      groundGrad.addColorStop(0, blendRGB('groundTop', weights));
+      groundGrad.addColorStop(1, blendRGB('groundBot', weights));
+      ctx.beginPath();
+      ctx.moveTo(0, h);
+      const groundYAt = (x) => {
+        const wx = x + s.scrollX * 0.85;
+        return h * 0.79 + Math.sin(wx * 0.0055) * 18 + Math.cos(wx * 0.011) * 8;
+      };
+      for (let x = 0; x <= w; x += 12) {
+        ctx.lineTo(x, groundYAt(x));
+      }
+      ctx.lineTo(w, h);
+      ctx.closePath();
+      ctx.fillStyle = groundGrad;
+      ctx.fill();
+
+      // 7. 바람에 흔들리는 나무들
+      const windForce = s.curr.wind * 0.035;
+      const treeSpacing = 210;
+      const startTree = Math.floor((s.scrollX * 0.85 - 200) / treeSpacing);
+      const endTree = startTree + Math.ceil(w / treeSpacing) + 3;
+      const trunkColor = blendRGB('treeColor', weights);
+      const leafColor = blendRGB('foliage', weights);
+
+      for (let i = startTree; i <= endTree; i++) {
+        const worldX = i * treeSpacing;
+        const sx = worldX - s.scrollX * 0.85;
+        if (sx < -80 || sx > w + 80) continue;
+        const sy = groundYAt(sx) + 4;
+        const seed = Math.abs(Math.sin(i * 12.9898) * 43758.5453) % 1;
+        const treeH = 54 + seed * 42;
+        const sway = Math.sin(t * (1.8 + windForce * 0.8) + i) * (4 + windForce * 16);
+
+        ctx.strokeStyle = trunkColor;
+        ctx.lineWidth = 4 + seed * 3;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.quadraticCurveTo(sx + sway * 0.4, sy - treeH * 0.5, sx + sway, sy - treeH);
+        ctx.stroke();
+
+        // 수관 (잎/꽃/눈)
+        ctx.fillStyle = leafColor;
+        ctx.beginPath();
+        ctx.arc(sx + sway, sy - treeH, 20 + seed * 14, 0, Math.PI * 2);
+        ctx.arc(sx + sway - 14, sy - treeH + 8, 14 + seed * 8, 0, Math.PI * 2);
+        ctx.arc(sx + sway + 14, sy - treeH + 6, 15 + seed * 8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // 8. 여행자 캐릭터 (화면 중앙 약간 왼쪽)
+      const charX = w * 0.42;
+      const charY = groundYAt(charX);
+      const walkBob = Math.abs(Math.sin(s.scrollX * 0.08 + t * 2.5)) * 3;
+      const cloakSway = 10 + windForce * 18 + Math.sin(t * 5) * 4;
+
+      // 그림자
+      ctx.fillStyle = 'rgba(0,0,0,0.28)';
+      ctx.beginPath();
+      ctx.ellipse(charX, charY + 2, 16, 5, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 망토
+      ctx.fillStyle = weights.winter > 0.4 ? '#1e293b' : '#334155';
+      ctx.beginPath();
+      ctx.moveTo(charX - 4, charY - 34 - walkBob);
+      ctx.lineTo(charX + 6, charY - 34 - walkBob);
+      ctx.quadraticCurveTo(charX - cloakSway * 0.6, charY - 14 - walkBob, charX - cloakSway, charY - 4 - walkBob);
+      ctx.lineTo(charX + 8, charY - 4 - walkBob);
+      ctx.closePath();
+      ctx.fill();
+
+      // 머리
+      ctx.fillStyle = '#f8fafc';
+      ctx.beginPath();
+      ctx.arc(charX + 1, charY - 40 - walkBob, 6.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 겨울 등불 & 하얀 입김
+      if (weights.winter > 0.3) {
+        const lx = charX + 12;
+        const ly = charY - 22 - walkBob;
+        const lanternGlow = ctx.createRadialGradient(lx, ly, 2, lx, ly, 48);
+        lanternGlow.addColorStop(0, `rgba(255, 220, 120, ${(0.9 * weights.winter).toFixed(2)})`);
+        lanternGlow.addColorStop(1, 'rgba(255, 160, 40, 0)');
+        ctx.fillStyle = lanternGlow;
+        ctx.beginPath();
+        ctx.arc(lx, ly, 48, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 입김
+        const puffPhase = (t * 0.8) % 1;
+        ctx.fillStyle = `rgba(240, 249, 255, ${((1 - puffPhase) * 0.45 * weights.winter).toFixed(2)})`;
+        ctx.beginPath();
+        ctx.arc(charX + 8 + puffPhase * 18, charY - 39 - puffPhase * 10 - walkBob, 3 + puffPhase * 6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // 9. 봄 새 떼
+      if (weights.spring > 0.3) {
+        ctx.strokeStyle = `rgba(30, 41, 59, ${(0.65 * weights.spring).toFixed(2)})`;
+        ctx.lineWidth = 1.6;
+        for (const b of s.birds) {
+          b.x += b.speed;
+          if (b.x > w + 20) b.x = -20;
+          const flap = Math.sin(t * 7 + b.wing) * 5;
+          ctx.beginPath();
+          ctx.moveTo(b.x - 7, b.y + flap);
+          ctx.quadraticCurveTo(b.x - 3, b.y - 4, b.x, b.y);
+          ctx.quadraticCurveTo(b.x + 3, b.y - 4, b.x + 7, b.y + flap);
+          ctx.stroke();
+        }
+      }
+
+      // 10. 날씨 파티클 (눈 / 벚꽃잎 / 낙엽 / 여름 빛가루)
+      for (const p of s.particles) {
+        p.x += p.vx - windForce * 3.8;
+        p.y += p.vy + (weights.winter > 0.4 ? 0.6 : 0.2);
+        p.rot += p.vrot;
+        if (p.x < -20) p.x = w + 20;
+        if (p.x > w + 20) p.x = -20;
+        if (p.y > h + 20) {
+          p.y = -20;
+          p.x = Math.random() * w;
+        }
+
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
+        if (weights.winter >= 0.35) {
+          ctx.fillStyle = `rgba(240, 248, 255, ${(0.85 * weights.winter).toFixed(2)})`;
+          ctx.beginPath();
+          ctx.arc(0, 0, p.size * 0.55, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (weights.spring >= 0.35) {
+          ctx.fillStyle = `rgba(255, 200, 220, ${(0.85 * weights.spring).toFixed(2)})`;
+          ctx.beginPath();
+          ctx.ellipse(0, 0, p.size * 0.9, p.size * 0.45, 0, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (weights.autumn >= 0.35) {
+          ctx.fillStyle = `rgba(234, 118, 42, ${(0.85 * weights.autumn).toFixed(2)})`;
+          ctx.beginPath();
+          ctx.ellipse(0, 0, p.size, p.size * 0.5, 0, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          // 여름 반짝이는 빛가루
+          ctx.fillStyle = `rgba(255, 248, 190, ${(0.45 * weights.summer).toFixed(2)})`;
+          ctx.beginPath();
+          ctx.arc(0, 0, p.size * 0.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      // 11. 강풍 바람결 & 충(沖) 번개 효과
+      if (s.curr.wind > 18) {
+        const alpha = Math.min(0.45, (s.curr.wind - 16) / 60);
+        ctx.strokeStyle = `rgba(226, 232, 240, ${alpha.toFixed(2)})`;
+        ctx.lineWidth = 1.4;
+        for (let i = 0; i < 6; i++) {
+          const wy = ((i * 137 + t * 40) % (h * 0.75)) + 40;
+          const wx = w - (((t * 480 + i * 260) % (w + 300)) - 150);
+          ctx.beginPath();
+          ctx.moveTo(wx, wy);
+          ctx.quadraticCurveTo(wx - 60, wy - 10, wx - 130, wy + 4);
+          ctx.stroke();
+        }
+      }
+
+      if (s.curr.chung > 0.45) {
+        if (Math.random() < 0.012) s.lightning = 1;
+        if (s.lightning > 0.02) {
+          ctx.fillStyle = `rgba(224, 242, 254, ${(s.lightning * 0.32).toFixed(2)})`;
+          ctx.fillRect(0, 0, w, h);
+          s.lightning *= 0.84;
+        }
+      }
+
+      // 12. 겨울 화면 가장자리 서리 비네팅 / 여름 열기 틴트
+      if (weights.winter > 0.35) {
+        const frost = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.34, w / 2, h / 2, Math.max(w, h) * 0.72);
+        frost.addColorStop(0, 'rgba(200, 230, 255, 0)');
+        frost.addColorStop(1, `rgba(186, 224, 255, ${(0.28 * weights.winter).toFixed(2)})`);
+        ctx.fillStyle = frost;
+        ctx.fillRect(0, 0, w, h);
+      }
+
+      animId = requestAnimationFrame(render);
+    };
+
+    animId = requestAnimationFrame(render);
+    return () => {
+      cancelAnimationFrame(animId);
+      window.removeEventListener('resize', resize);
+    };
+  }, []);
+
+  // 캔버스 드래그로 나이(파노라마) 스크롤
+  const handlePointerDown = (e) => {
+    stateRef.current.isDragging = true;
+    stateRef.current.lastX = e.clientX;
+  };
+  const handlePointerMove = (e) => {
+    if (!stateRef.current.isDragging) return;
+    const dx = e.clientX - stateRef.current.lastX;
+    stateRef.current.lastX = e.clientX;
+    onScrubAge(-dx * 0.06);
+  };
+  const handlePointerUp = () => {
+    stateRef.current.isDragging = false;
+  };
+
+  return (
+    <canvas
+      ref={canvasRef}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerLeave={handlePointerUp}
+      className="fixed inset-0 w-full h-full cursor-grab active:cursor-grabbing"
+    />
+  );
+}
+
+// ============================================================================
+// 4. Web Audio 자연음 합성기 (바람/환경음)
+// ============================================================================
+function useAmbientSound(enabled, windSpeed) {
+  const ctxRef = useRef(null);
+  const filterRef = useRef(null);
+  const gainRef = useRef(null);
+
+  useEffect(() => {
+    if (enabled) {
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        const audioCtx = new AudioCtx();
+        const bufferSize = audioCtx.sampleRate * 2;
+        const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) data[i] = Math.random() * 2 - 1;
+
+        const noise = audioCtx.createBufferSource();
+        noise.buffer = buffer;
+        noise.loop = true;
+
+        const filter = audioCtx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.value = 320;
+        filter.Q.value = 1.4;
+
+        const gain = audioCtx.createGain();
+        gain.gain.value = 0.06;
+
+        noise.connect(filter);
+        filter.connect(gain);
+        gain.connect(audioCtx.destination);
+        noise.start();
+
+        ctxRef.current = audioCtx;
+        filterRef.current = filter;
+        gainRef.current = gain;
+      } catch (e) {
+        console.warn('Web Audio 미지원:', e);
+      }
+    } else if (ctxRef.current) {
+      ctxRef.current.close();
+      ctxRef.current = null;
+    }
+    return () => {
+      if (ctxRef.current) {
+        ctxRef.current.close();
+        ctxRef.current = null;
+      }
+    };
+  }, [enabled]);
+
+  useEffect(() => {
+    if (filterRef.current && gainRef.current) {
+      filterRef.current.frequency.value = 220 + windSpeed * 12;
+      gainRef.current.gain.value = Math.min(0.16, 0.03 + windSpeed * 0.0025);
+    }
+  }, [windSpeed]);
+}
+
+// ============================================================================
+// 5. 서브 UI 컴포넌트: 기둥 배지, 인물 입력 모달, 인물 불러오기 모달, 명식 상세 모달
+// ============================================================================
+function PillarMiniCard({ label, pillar }) {
+  if (!pillar) {
+    return (
+      <div className="flex flex-col items-center px-2 py-1 rounded-lg bg-slate-900/50 border border-white/10 min-w-[44px]">
+        <span className="text-[10px] text-slate-400">{label}</span>
+        <span className="text-xs font-bold text-slate-500 mt-0.5">미상</span>
+      </div>
+    );
+  }
+  const sStyle = ELEMENT_STYLE[pillar.stemEl];
+  const bStyle = ELEMENT_STYLE[pillar.branchEl];
+  return (
+    <div className="flex flex-col items-center px-1.5 py-1 rounded-lg bg-slate-900/60 border border-white/15 min-w-[44px]">
+      <span className="text-[9px] text-slate-400 mb-0.5">{label}</span>
+      <div className={`w-7 h-6 flex items-center justify-center rounded text-xs font-bold border ${sStyle.bg} ${sStyle.border} ${sStyle.text}`}>
+        {pillar.stemChar}
+      </div>
+      <div className={`w-7 h-6 flex items-center justify-center rounded text-xs font-bold border mt-0.5 ${bStyle.bg} ${bStyle.border} ${bStyle.text}`}>
+        {pillar.branchChar}
+      </div>
+    </div>
+  );
+}
+
+function PersonFormModal({ initialPerson, onSave, onClose }) {
+  const [form, setForm] = useState(
+    initialPerson || {
+      id: '',
+      name: '',
+      birthDate: '1990-05-15',
+      birthTime: '09:30',
+      gender: 'M',
+      adjust30min: true,
+      useYajasi: false,
+      unknownTime: false,
+      memo: '',
+    }
+  );
+
+  const previewSaju = useMemo(() => SajuEngine.calculate(form), [form]);
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    if (!form.name.trim()) {
+      alert('이름(또는 별칭)을 입력해 주세요.');
+      return;
+    }
+    onSave({
+      ...form,
+      id: form.id || `person-${Date.now()}`,
+      name: form.name.trim(),
+      createdAt: form.createdAt || new Date().toISOString(),
+    });
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+      <div className="w-full max-w-lg rounded-2xl bg-slate-900/95 border border-white/15 shadow-2xl overflow-hidden">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-white/10">
+          <h2 className="text-base font-bold text-white">
+            {initialPerson ? '✏️ 인물 정보 수정' : '➕ 새 사람 입력 / 8자 계산'}
+          </h2>
+          <button onClick={onClose} className="text-slate-400 hover:text-white text-lg">✕</button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-5 space-y-4 max-h-[82vh] overflow-y-auto">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">이름 / 별칭</label>
+              <input
+                type="text"
+                value={form.name}
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                placeholder="예: 홍길동"
+                className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-white/15 text-sm text-white focus:outline-none focus:border-sky-400"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">성별 (대운 순·역행)</label>
+              <div className="grid grid-cols-2 gap-2">
+                {['M', 'F'].map((g) => (
+                  <button
+                    key={g}
+                    type="button"
+                    onClick={() => setForm({ ...form, gender: g })}
+                    className={`py-2 rounded-lg text-xs font-bold border transition ${
+                      form.gender === g
+                        ? 'bg-sky-500/30 border-sky-400 text-sky-100'
+                        : 'bg-slate-800 border-white/10 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {g === 'M' ? '남성 (男)' : '여성 (女)'}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">양력 생년월일</label>
+              <input
+                type="date"
+                min="1900-01-01"
+                max="2100-12-31"
+                value={form.birthDate}
+                onChange={(e) => setForm({ ...form, birthDate: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-white/15 text-sm text-white focus:outline-none focus:border-sky-400"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">출생 시각 (24시간)</label>
+              <input
+                type="time"
+                disabled={form.unknownTime}
+                value={form.birthTime}
+                onChange={(e) => setForm({ ...form, birthTime: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-white/15 text-sm text-white disabled:opacity-40 focus:outline-none focus:border-sky-400"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-4 text-xs text-slate-300 pt-1">
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.adjust30min}
+                onChange={(e) => setForm({ ...form, adjust30min: e.target.checked })}
+                className="accent-sky-400"
+              />
+              진태양시 보정 (-30분)
+            </label>
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.useYajasi}
+                onChange={(e) => setForm({ ...form, useYajasi: e.target.checked })}
+                className="accent-sky-400"
+              />
+              야자시 적용
+            </label>
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.unknownTime}
+                onChange={(e) => setForm({ ...form, unknownTime: e.target.checked })}
+                className="accent-sky-400"
+              />
+              출생 시간 모름
+            </label>
+          </div>
+
+          {/* 실시간 8자 미리보기 */}
+          {previewSaju && (
+            <div className="p-3.5 rounded-xl bg-slate-950/70 border border-white/10">
+              <div className="flex items-center justify-between text-xs text-slate-400 mb-2">
+                <span>실시간 8자 미리보기 (절기: {previewSaju.termName})</span>
+                <span className="text-sky-300">
+                  {previewSaju.isForward ? '대운 순행' : '대운 역행'} · {previewSaju.daeunStartAge}대운
+                </span>
+              </div>
+              <div className="grid grid-cols-4 gap-2 text-center">
+                {[
+                  ['시주', previewSaju.pillars.hour],
+                  ['일주', previewSaju.pillars.day],
+                  ['월주', previewSaju.pillars.month],
+                  ['년주', previewSaju.pillars.year],
+                ].map(([title, p]) => (
+                  <div key={title} className="p-2 rounded-lg bg-slate-900 border border-white/10">
+                    <div className="text-[10px] text-slate-400">{title}</div>
+                    {p ? (
+                      <>
+                        <div className={`text-sm font-black mt-1 ${ELEMENT_STYLE[p.stemEl].text}`}>
+                          {p.stemChar}({p.stemHanja})
+                        </div>
+                        <div className="text-[10px] text-slate-400">{p.stemSipsin}</div>
+                        <div className={`text-sm font-black mt-1 ${ELEMENT_STYLE[p.branchEl].text}`}>
+                          {p.branchChar}({p.branchHanja})
+                        </div>
+                        <div className="text-[10px] text-slate-400">{p.branchSipsin}</div>
+                      </>
+                    ) : (
+                      <div className="text-xs text-slate-500 py-4">시간 미상</div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs text-slate-300 mb-1">연구 메모 (임상 특징 등)</label>
+            <textarea
+              rows={2}
+              value={form.memo}
+              onChange={(e) => setForm({ ...form, memo: e.target.value })}
+              placeholder="선택 사항: 주요 특징이나 기록해 둘 내용"
+              className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-white/15 text-xs text-white focus:outline-none focus:border-sky-400"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-lg bg-slate-800 text-xs text-slate-300 hover:bg-slate-700"
+            >
+              취소
+            </button>
+            <button
+              type="submit"
+              className="px-5 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-xs font-bold text-slate-950"
+            >
+              저장 후 파노라마 보기
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function LoadPeopleModal({ people, activeId, onSelect, onEdit, onDelete, onImport, onClose }) {
+  const [query, setQuery] = useState('');
+  const fileInputRef = useRef(null);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return people;
+    return people.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        p.birthDate.includes(q) ||
+        (p.memo || '').toLowerCase().includes(q)
+    );
+  }, [people, query]);
+
+  const handleExportJSON = () => {
+    const blob = new Blob([JSON.stringify(people, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `fate_panorama_db_${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportFile = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      try {
+        const parsed = JSON.parse(ev.target.result);
+        if (!Array.isArray(parsed)) throw new Error('형식 오류');
+        onImport(parsed);
+        alert(`${parsed.length}명의 인물 데이터를 불러왔습니다.`);
+      } catch {
+        alert('올바른 JSON 백업 파일이 아닙니다.');
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+      <div className="w-full max-w-2xl rounded-2xl bg-slate-900/95 border border-white/15 shadow-2xl overflow-hidden flex flex-col max-h-[85vh]">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-white/10">
+          <h2 className="text-base font-bold text-white">📂 인물 저장소 ({people.length}명)</h2>
+          <button onClick={onClose} className="text-slate-400 hover:text-white text-lg">✕</button>
+        </div>
+
+        <div className="p-4 border-b border-white/10 flex flex-wrap items-center gap-2">
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="이름, 생년월일, 메모 검색..."
+            className="flex-1 min-w-[180px] px-3 py-2 rounded-lg bg-slate-800 border border-white/15 text-xs text-white focus:outline-none focus:border-sky-400"
+          />
+          <button
+            onClick={handleExportJSON}
+            className="px-3 py-2 rounded-lg bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-xs hover:bg-emerald-500/30"
+          >
+            ⬇ JSON 백업
+          </button>
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            className="px-3 py-2 rounded-lg bg-amber-500/20 border border-amber-400/40 text-amber-200 text-xs hover:bg-amber-500/30"
+          >
+            ⬆ JSON 복원
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".json"
+            onChange={handleImportFile}
+            className="hidden"
+          />
+        </div>
+
+        <div className="p-4 overflow-y-auto space-y-2.5 flex-1">
+          {filtered.map((p) => {
+            const s = SajuEngine.calculate(p);
+            const isActive = p.id === activeId;
+            return (
+              <div
+                key={p.id}
+                className={`p-3.5 rounded-xl border transition flex flex-wrap items-center justify-between gap-3 ${
+                  isActive
+                    ? 'bg-sky-500/15 border-sky-400/60'
+                    : 'bg-slate-800/70 border-white/10 hover:border-white/25'
+                }`}
+              >
+                <div className="flex-1 min-w-[200px]">
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-sm text-white">{p.name}</span>
+                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-700 text-slate-300">
+                      {p.gender === 'M' ? '남' : '여'}
+                    </span>
+                    <span className="text-xs text-slate-400">
+                      {p.birthDate} {p.unknownTime ? '(시간미상)' : p.birthTime}
+                    </span>
+                  </div>
+                  {s && (
+                    <div className="text-xs text-sky-300 mt-1 font-medium">
+                      {s.pillars.year.stemChar}{s.pillars.year.branchChar}년 ·{' '}
+                      {s.pillars.month.stemChar}{s.pillars.month.branchChar}월 ·{' '}
+                      <span className="text-amber-300 font-bold">
+                        {s.pillars.day.stemChar}{s.pillars.day.branchChar}일
+                      </span>
+                      {s.pillars.hour ? ` · ${s.pillars.hour.stemChar}${s.pillars.hour.branchChar}시` : ''}
+                    </div>
+                  )}
+                  {p.memo && <p className="text-[11px] text-slate-400 mt-1 line-clamp-1">{p.memo}</p>}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={() => {
+                      onSelect(p.id);
+                      onClose();
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold"
+                  >
+                    불러오기
+                  </button>
+                  <button
+                    onClick={() => onEdit(p)}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-xs text-slate-200"
+                  >
+                    수정
+                  </button>
+                  <button
+                    onClick={() => {
+                      if (people.length <= 1) {
+                        alert('최소 1명의 인물은 남아 있어야 합니다.');
+                        return;
+                      }
+                      if (confirm(`'${p.name}' 데이터를 삭제할까요?`)) onDelete(p.id);
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 text-xs text-rose-300"
+                  >
+                    삭제
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+          {filtered.length === 0 && (
+            <div className="text-center text-xs text-slate-400 py-10">검색 결과가 없습니다.</div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DetailModal({ person, saju, currentAge, onJumpAge, onClose }) {
+  if (!person || !saju) return null;
+  const totalEl = saju.elCounts.reduce((a, b) => a + b, 0) || 1;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+      <div className="w-full max-w-2xl rounded-2xl bg-slate-900/95 border border-white/15 shadow-2xl overflow-hidden flex flex-col max-h-[86vh]">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-white/10">
+          <div>
+            <h2 className="text-base font-bold text-white">📊 {person.name} — 명식 및 대운 상세</h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              양력 {person.birthDate} {person.unknownTime ? '시간 미상' : person.birthTime} ·{' '}
+              {person.gender === 'M' ? '남성' : '여성'} · 절기 {saju.termName} ·{' '}
+              {saju.isForward ? '순행' : '역행'} ({saju.daeunStartAge}대운)
+            </p>
+          </div>
+          <button onClick={onClose} className="text-slate-400 hover:text-white text-lg">✕</button>
+        </div>
+
+        <div className="p-5 overflow-y-auto space-y-5">
+          {/* 4주 8자 상세 */}
+          <div className="grid grid-cols-4 gap-2.5 text-center">
+            {[
+              ['시주 (時)', saju.pillars.hour],
+              ['일주 (日·나)', saju.pillars.day],
+              ['월주 (月·계절)', saju.pillars.month],
+              ['년주 (年·뿌리)', saju.pillars.year],
+            ].map(([label, p]) => (
+              <div key={label} className="p-3 rounded-xl bg-slate-950/70 border border-white/10">
+                <div className="text-[11px] text-slate-400 mb-2">{label}</div>
+                {p ? (
+                  <>
+                    <div className="text-[11px] text-slate-300 mb-1">{p.stemSipsin}</div>
+                    <div className={`py-2 rounded-lg border font-black text-xl ${ELEMENT_STYLE[p.stemEl].bg} ${ELEMENT_STYLE[p.stemEl].border} ${ELEMENT_STYLE[p.stemEl].text}`}>
+                      {p.stemChar} <span className="text-sm font-medium opacity-80">{p.stemHanja}</span>
+                    </div>
+                    <div className={`py-2 rounded-lg border font-black text-xl mt-1.5 ${ELEMENT_STYLE[p.branchEl].bg} ${ELEMENT_STYLE[p.branchEl].border} ${ELEMENT_STYLE[p.branchEl].text}`}>
+                      {p.branchChar} <span className="text-sm font-medium opacity-80">{p.branchHanja}</span>
+                    </div>
+                    <div className="text-[11px] text-slate-300 mt-1">{p.branchSipsin}</div>
+                  </>
+                ) : (
+                  <div className="py-10 text-xs text-slate-500">미상</div>
+                )}
+              </div>
+            ))}
+          </div>
+
+          {/* 오행 분포 바 */}
+          <div className="p-4 rounded-xl bg-slate-950/60 border border-white/10">
+            <div className="text-xs font-bold text-slate-200 mb-3">오행 밸런스 분포</div>
+            <div className="grid grid-cols-5 gap-2">
+              {ELEMENTS.map((el, idx) => {
+                const count = saju.elCounts[idx];
+                const pct = Math.round((count / totalEl) * 100);
+                return (
+                  <div key={el} className="flex flex-col items-center">
+                    <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden mb-1.5">
+                      <div
+                        className="h-full rounded-full transition-all"
+                        style={{ width: `${pct}%`, backgroundColor: ELEMENT_STYLE[idx].hex }}
+                      />
+                    </div>
+                    <span className={`text-xs font-bold ${ELEMENT_STYLE[idx].text}`}>
+                      {el}({ELEMENT_HANJA[idx]})
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      {count}개 ({pct}%)
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 10년 대운표 (클릭 시 해당 나이 이동) */}
+          <div className="p-4 rounded-xl bg-slate-950/60 border border-white/10">
+            <div className="flex items-center justify-between mb-3">
+              <span className="text-xs font-bold text-slate-200">10년 대운 흐름 (클릭하면 해당 나이로 이동)</span>
+              <span className="text-[11px] text-slate-400">현재 {Math.round(currentAge)}세</span>
+            </div>
+            <div className="grid grid-cols-5 sm:grid-cols-10 gap-1.5">
+              {saju.daeunList.map((d) => {
+                const isCurrent = currentAge >= d.startAge && currentAge <= d.endAge;
+                return (
+                  <button
+                    key={d.index}
+                    onClick={() => {
+                      onJumpAge(d.startAge);
+                      onClose();
+                    }}
+                    className={`p-2 rounded-lg border text-center transition ${
+                      isCurrent
+                        ? 'bg-sky-500/25 border-sky-400 ring-1 ring-sky-400'
+                        : 'bg-slate-900 border-white/10 hover:border-white/30'
+                    }`}
+                  >
+                    <div className="text-[10px] text-slate-400">{d.startAge}세</div>
+                    <div className={`text-sm font-black mt-0.5 ${ELEMENT_STYLE[d.stemEl].text}`}>
+                      {d.text[0]}
+                    </div>
+                    <div className={`text-sm font-black ${ELEMENT_STYLE[d.branchEl].text}`}>
+                      {d.text[1]}
+                    </div>
+                    <div className="text-[9px] text-slate-400 mt-0.5">{d.stemSipsin}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// 6. 메인 앱 (App)
+// ============================================================================
+function App() {
+  const [people, setPeople] = useState(() => PersonDB.loadAll());
+  const [activeId, setActiveId] = useState(() => PersonDB.loadAll()[0]?.id || '');
+  const [age, setAge] = useState(35);
+  const [solarMonthIdx, setSolarMonthIdx] = useState(0); // 0=입춘 ~ 11=소한
+  const [climateOverride, setClimateOverride] = useState('auto');
+  const [isAutoTravel, setIsAutoTravel] = useState(false);
+  const [cinemaMode, setCinemaMode] = useState(false);
+  const [soundOn, setSoundOn] = useState(false);
+
+  // 모달 상태
+  const [showFormModal, setShowFormModal] = useState(false);
+  const [editingPerson, setEditingPerson] = useState(null);
+  const [showLoadModal, setShowLoadModal] = useState(false);
+  const [showDetailModal, setShowDetailModal] = useState(false);
+
+  const activePerson = useMemo(
+    () => people.find((p) => p.id === activeId) || people[0],
+    [people, activeId]
+  );
+
+  const saju = useMemo(() => SajuEngine.calculate(activePerson), [activePerson]);
+
+  // 인물이 바뀔 때 현재 연도 기준 실제 나이로 자동 세팅
+  useEffect(() => {
+    if (saju) {
+      const nowYear = new Date().getFullYear();
+      const realAge = Math.max(0, Math.min(100, nowYear - saju.birthYear));
+      setAge(realAge);
+    }
+  }, [activePerson?.id]);
+
+  // 자동 여행 타이머
+  useEffect(() => {
+    if (!isAutoTravel) return;
+    const timer = setInterval(() => {
+      setAge((prev) => (prev >= 100 ? 0 : +(prev + 0.25).toFixed(2)));
+    }, 80);
+    return () => clearInterval(timer);
+  }, [isAutoTravel]);
+
+  const ageState = useMemo(
+    () => SajuEngine.getAgeState(saju, age, solarMonthIdx),
+    [saju, age, solarMonthIdx]
+  );
+
+  // 캔버스에 전달할 최종 기후 상태
+  const activeClimate = useMemo(() => {
+    if (climateOverride !== 'auto') {
+      return CLIMATE_PRESETS[climateOverride];
+    }
+    if (!ageState) return { season: 'spring', temp: 16, wind: 10, chung: false };
+    return {
+      season: ageState.cycleSeason,
+      temp: ageState.temp,
+      wind: ageState.wind,
+      chung: ageState.hasSeunChung,
+    };
+  }, [climateOverride, ageState]);
+
+  useAmbientSound(soundOn, activeClimate.wind);
+
+  const handleScrubAge = useCallback((delta) => {
+    setIsAutoTravel(false);
+    setAge((prev) => Math.max(0, Math.min(100, +(prev + delta).toFixed(2))));
+  }, []);
+
+  const handleSavePerson = (saved) => {
+    setPeople((prev) => {
+      const exists = prev.some((p) => p.id === saved.id);
+      const next = exists ? prev.map((p) => (p.id === saved.id ? saved : p)) : [saved, ...prev];
+      PersonDB.saveAll(next);
+      return next;
+    });
+    setActiveId(saved.id);
+    setClimateOverride('auto');
+    setShowFormModal(false);
+    setEditingPerson(null);
+  };
+
+  const handleDeletePerson = (id) => {
+    setPeople((prev) => {
+      const next = prev.filter((p) => p.id !== id);
+      PersonDB.saveAll(next);
+      if (activeId === id && next[0]) setActiveId(next[0].id);
+      return next;
+    });
+  };
+
+  const handleImportPeople = (importedList) => {
+    setPeople((prev) => {
+      const map = new Map(prev.map((p) => [p.id, p]));
+      importedList.forEach((item) => {
+        if (item && item.id && item.birthDate) map.set(item.id, item);
+      });
+      const next = Array.from(map.values());
+      PersonDB.saveAll(next);
+      return next;
+    });
+  };
+
+  return (
+    <div className="relative w-screen h-screen overflow-hidden select-none">
+      {/* 풀스크린 2D 시네마틱 파노라마 배경 */}
+      <PanoramaCanvas climate={activeClimate} age={age} onScrubAge={handleScrubAge} />
+
+      {/* 시네마 모드 복귀 버튼 */}
+      {cinemaMode && (
+        <button
+          onClick={() => setCinemaMode(false)}
+          className="fixed top-4 right-4 z-40 px-3.5 py-2 rounded-full bg-slate-950/65 hover:bg-slate-900/90 border border-white/20 text-xs font-bold text-white backdrop-blur-md shadow-lg"
+        >
+          👁️ UI 다시 보기
+        </button>
+      )}
+
+      {/* HUD 레이어 */}
+      {!cinemaMode && (
+        <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-3 sm:p-5">
+          {/* 상단 바: 인물 원국 + 컨트롤 */}
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            {/* 좌측: 현재 인물 & 4주 8자 */}
+            <div className="pointer-events-auto flex flex-wrap items-center gap-3 px-4 py-2.5 rounded-2xl bg-slate-950/60 border border-white/15 backdrop-blur-md shadow-xl">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-black text-white">{activePerson?.name}</span>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/25 text-sky-200 font-bold">
+                    {activePerson?.gender === 'M' ? '남' : '여'}
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-300 mt-0.5">
+                  {activePerson?.birthDate} {activePerson?.unknownTime ? '시간미상' : activePerson?.birthTime}
+                </div>
+              </div>
+
+              {saju && (
+                <div className="flex items-center gap-1.5">
+                  <PillarMiniCard label="시" pillar={saju.pillars.hour} />
+                  <PillarMiniCard label="일" pillar={saju.pillars.day} />
+                  <PillarMiniCard label="월" pillar={saju.pillars.month} />
+                  <PillarMiniCard label="년" pillar={saju.pillars.year} />
+                </div>
+              )}
+            </div>
+
+            {/* 우측: 주요 기능 버튼 */}
+            <div className="pointer-events-auto flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => {
+                  setEditingPerson(null);
+                  setShowFormModal(true);
+                }}
+                className="px-3.5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold shadow-lg transition"
+              >
+                ➕ 새 사람 입력
+              </button>
+              <button
+                onClick={() => setShowLoadModal(true)}
+                className="px-3.5 py-2 rounded-xl bg-slate-950/65 hover:bg-slate-900/90 border border-white/20 text-white text-xs font-bold backdrop-blur-md"
+              >
+                📂 불러오기 ({people.length})
+              </button>
+              <button
+                onClick={() => setShowDetailModal(true)}
+                className="px-3.5 py-2 rounded-xl bg-slate-950/65 hover:bg-slate-900/90 border border-white/20 text-white text-xs font-bold backdrop-blur-md"
+              >
+                📊 명식 상세
+              </button>
+              <button
+                onClick={() => setSoundOn((v) => !v)}
+                className={`px-3 py-2 rounded-xl border text-xs font-bold backdrop-blur-md transition ${
+                  soundOn
+                    ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100'
+                    : 'bg-slate-950/65 border-white/20 text-slate-200 hover:bg-slate-900/90'
+                }`}
+              >
+                {soundOn ? '🔊 자연음 ON' : '🔇 자연음'}
+              </button>
+              <button
+                onClick={() => setCinemaMode(true)}
+                className="px-3 py-2 rounded-xl bg-slate-950/65 hover:bg-slate-900/90 border border-white/20 text-slate-200 text-xs font-bold backdrop-blur-md"
+              >
+                👁️ 풍경만
+              </button>
+            </div>
+          </div>
+
+          {/* 중단 좌측: 현재 분위기 & 체감 기후 HUD */}
+          <div className="flex flex-wrap items-end justify-between gap-3 my-auto">
+            {ageState && (
+              <div className="pointer-events-auto max-w-md p-4 rounded-2xl bg-slate-950/55 border border-white/15 backdrop-blur-md shadow-xl">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-black text-sky-300 text-sm">
+                    {ageState.age}세 ({ageState.currentYear}년)
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-white/10 text-slate-100 font-semibold">
+                    60년 순환: {ageState.cyclePhase}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 mt-2.5 text-xs">
+                  <span className="px-2 py-1 rounded-lg bg-slate-900/80 border border-white/10 text-slate-200">
+                    대운 <b className="text-amber-300">{ageState.daeun.text}</b>
+                  </span>
+                  <span className="px-2 py-1 rounded-lg bg-slate-900/80 border border-white/10 text-slate-200">
+                    세운 <b className="text-emerald-300">{ageState.seun.text}</b>
+                  </span>
+                  <span className="px-2 py-1 rounded-lg bg-slate-900/80 border border-white/10 text-slate-200">
+                    월운 <b className="text-sky-300">{ageState.wolun.text}</b> ({ageState.wolun.termName})
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-4 mt-3 text-xs text-slate-200">
+                  <span>🌡️ 체감 <b>{activeClimate.temp}°C</b></span>
+                  <span>💨 풍속 <b>{Math.round(activeClimate.wind)} km/h</b></span>
+                  {activeClimate.chung && (
+                    <span className="text-rose-300 font-bold">⚡ 지지 충(沖) 변동</span>
+                  )}
+                </div>
+
+                <div className="mt-3 pt-2.5 border-t border-white/10">
+                  <div className="text-xs font-bold text-white">{ageState.moodTitle}</div>
+                  <p className="text-[11px] text-slate-300 leading-relaxed mt-1">
+                    {ageState.moodDesc}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {/* 중단 우측: 체감 기후 바로보기 프리셋 */}
+            <div className="pointer-events-auto flex flex-col gap-1.5 p-2.5 rounded-2xl bg-slate-950/55 border border-white/15 backdrop-blur-md">
+              <div className="text-[10px] text-slate-300 font-bold px-1">체감 기후 바로보기</div>
+              <div className="flex flex-wrap sm:flex-col gap-1">
+                {Object.entries(CLIMATE_PRESETS).map(([key, item]) => (
+                  <button
+                    key={key}
+                    onClick={() => setClimateOverride(key)}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-left transition ${
+                      climateOverride === key
+                        ? 'bg-sky-500 text-slate-950'
+                        : 'bg-slate-900/70 text-slate-200 hover:bg-slate-800'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* 하단 도크: 0~100세 파노라마 타임라인 & 12절기 월별 바 */}
+          <div className="pointer-events-auto p-3.5 rounded-2xl bg-slate-950/65 border border-white/15 backdrop-blur-md shadow-2xl space-y-2.5">
+            <div className="flex items-center gap-3">
+              <button
+                onClick={() => setIsAutoTravel((v) => !v)}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition ${
+                  isAutoTravel
+                    ? 'bg-rose-500 text-white'
+                    : 'bg-sky-500 hover:bg-sky-400 text-slate-950'
+                }`}
+              >
+                {isAutoTravel ? '⏸ 일시정지' : '▶ 자동 여행'}
+              </button>
+
+              <span className="text-xs font-bold text-white whitespace-nowrap min-w-[56px]">
+                {Math.round(age)}세
+              </span>
+
+              <input
+                type="range"
+                min="0"
+                max="100"
+                step="1"
+                value={Math.round(age)}
+                onChange={(e) => {
+                  setIsAutoTravel(false);
+                  setAge(Number(e.target.value));
+                }}
+                className="age-slider flex-1"
+              />
+
+              <span className="text-[11px] text-slate-400 hidden sm:inline">
+                배경 드래그로도 이동 가능
+              </span>
+            </div>
+
+            {/* 1~12절기 월별 전술 바 */}
+            <div className="grid grid-cols-6 sm:grid-cols-12 gap-1">
+              {SOLAR_TERMS_12.map((t, idx) => (
+                <button
+                  key={t.name}
+                  onClick={() => setSolarMonthIdx(idx)}
+                  className={`py-1 rounded-lg text-[10px] font-bold transition border ${
+                    solarMonthIdx === idx
+                      ? 'bg-sky-500/35 border-sky-400 text-white'
+                      : 'bg-slate-900/60 border-white/10 text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  {t.name}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 모달들 */}
+      {showFormModal && (
+        <PersonFormModal
+          initialPerson={editingPerson}
+          onSave={handleSavePerson}
+          onClose={() => {
+            setShowFormModal(false);
+            setEditingPerson(null);
+          }}
+        />
+      )}
+
+      {showLoadModal && (
+        <LoadPeopleModal
+          people={people}
+          activeId={activePerson?.id}
+          onSelect={(id) => {
+            setActiveId(id);
+            setClimateOverride('auto');
+          }}
+          onEdit={(person) => {
+            setShowLoadModal(false);
+            setEditingPerson(person);
+            setShowFormModal(true);
+          }}
+          onDelete={handleDeletePerson}
+          onImport={handleImportPeople}
+          onClose={() => setShowLoadModal(false)}
+        />
+      )}
+
+      {showDetailModal && (
+        <DetailModal
+          person={activePerson}
+          saju={saju}
+          currentAge={age}
+          onJumpAge={(targetAge) => {
+            setIsAutoTravel(false);
+            setAge(targetAge);
+          }}
+          onClose={() => setShowDetailModal(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+const root = ReactDOM.createRoot(document.getElementById('root'));
+root.render(<App />);
