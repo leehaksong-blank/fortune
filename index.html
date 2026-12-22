@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" href="data:," />
-  <title>운명 파노라마 v1.1 — 사주 8자 & 자연순환 엔진 뼈대</title>
+  <title>운명 파노라마 v1.2 — 사주 8자 & 자연순환 엔진</title>
 
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
@@ -13,8 +13,8 @@
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
 
-  <!-- Babel Standalone (GitHub Pages 무빌드 JSX 실행용) -->
-  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <!-- Babel Standalone v7 고정 (classic JSX runtime: import 자동 생성 방지) -->
+  <script src="https://unpkg.com/@babel/standalone@7/babel.min.js"></script>
 
   <!-- Noto Sans KR Font -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -84,9 +84,9 @@
   <div id="root"></div>
 
   <!-- 2차: 자연순환 기산점(t₀) & 계절·기후 로직 (연구·수정용, import/export 금지) -->
-  <script src="./cycleEngine.js"></script>
+  <script src="./cycleEngine.js?v=2"></script>
 
   <!-- 1차: 만세력(8자) + 인물 DB + 파노라마 화면 UI (app.jsx) -->
-  <script type="text/babel" data-presets="react" src="./app.jsx?v_1"></script>
+  <script type="text/babel" data-presets="react" src="./app.jsx?v=3"></script>
 </body>
 </html>
