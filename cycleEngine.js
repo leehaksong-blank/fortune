@@ -1,5 +1,5 @@
 /* ============================================================================
- * cycleEngine.js — 2차: 자연순환 기산점(t0) & 계절·기후 계산 엔진 (v0.2)
+ * cycleEngine.js — 2차: 자연순환 기산점(t0) & 60년 24절기(2.5년/칸) 엔진 (v0.3)
  *
  * [1차 기산점 후보군 산출 규칙]
  * 1. 기준 재료: 일간(pillars.day.stem) + 월지(pillars.month.branch)
@@ -12,6 +12,11 @@
  *    - 후보 1 = 일간 + 이동된 월지
  * 4. 후보 2 (반대 · 충): 후보 1에서 지지 +6 (60갑자 +30년 차이)
  * 5. 연도 산출: 태어난 년도(birthYear) 기준 뒤로(이전) 1개, 앞으로(이후) 2개
+ *
+ * [시간점 -> 입춘 & 60년 24절기 분할]
+ * - 선택한 시간점(anchorDate, YYYY-MM-DD)이 곧 '입춘(0번, +0.0년)'이 됨
+ * - 60년(기본 주기)을 24절기로 등분 -> 1칸당 2.5년 (30개월)
+ * - 앞뒤 1칸 이동 = ±2.5년 (±30개월) 이동
  *
  * [설계 원칙]
  * - 브라우저 직접 실행(GitHub Pages) 호환을 위해 import/export 문을 쓰지 않고
@@ -27,11 +32,39 @@
   const BRANCHES = ['자', '축', '인', '묘', '진', '사', '오', '미', '신', '유', '술', '해'];
   const BRANCHES_HANJA = ['子', '丑', '寅', '卯', '辰', '巳', '午', '未', '申', '酉', '戌', '亥'];
 
+  // 24절기 목록 (입춘=0 ~ 대한=23, 60년 기준 한 칸당 2.5년 = 30개월)
+  const SOLAR_TERMS_24 = [
+    { idx: 0,  name: '입춘', hanja: '立春', season: 'spring', seasonLabel: '봄 · 생(生)', isJeol: true },
+    { idx: 1,  name: '우수', hanja: '雨水', season: 'spring', seasonLabel: '봄 · 생(生)', isJeol: false },
+    { idx: 2,  name: '경칩', hanja: '驚蟄', season: 'spring', seasonLabel: '봄 · 생(生)', isJeol: true },
+    { idx: 3,  name: '춘분', hanja: '春分', season: 'spring', seasonLabel: '봄 · 생(生)', isJeol: false },
+    { idx: 4,  name: '청명', hanja: '淸明', season: 'spring', seasonLabel: '봄 · 생(生)', isJeol: true },
+    { idx: 5,  name: '곡우', hanja: '穀雨', season: 'spring', seasonLabel: '봄 · 생(生)', isJeol: false },
+    { idx: 6,  name: '입하', hanja: '立夏', season: 'summer', seasonLabel: '여름 · 장(長)', isJeol: true },
+    { idx: 7,  name: '소만', hanja: '小滿', season: 'summer', seasonLabel: '여름 · 장(長)', isJeol: false },
+    { idx: 8,  name: '망종', hanja: '芒種', season: 'summer', seasonLabel: '여름 · 장(長)', isJeol: true },
+    { idx: 9,  name: '하지', hanja: '夏至', season: 'summer', seasonLabel: '여름 · 장(長)', isJeol: false },
+    { idx: 10, name: '소서', hanja: '小暑', season: 'summer', seasonLabel: '여름 · 장(長)', isJeol: true },
+    { idx: 11, name: '대서', hanja: '大暑', season: 'summer', seasonLabel: '여름 · 장(長)', isJeol: false },
+    { idx: 12, name: '입추', hanja: '立秋', season: 'autumn', seasonLabel: '가을 · 수(收)', isJeol: true },
+    { idx: 13, name: '처서', hanja: '處暑', season: 'autumn', seasonLabel: '가을 · 수(收)', isJeol: false },
+    { idx: 14, name: '백로', hanja: '白露', season: 'autumn', seasonLabel: '가을 · 수(收)', isJeol: true },
+    { idx: 15, name: '추분', hanja: '秋分', season: 'autumn', seasonLabel: '가을 · 수(收)', isJeol: false },
+    { idx: 16, name: '한로', hanja: '寒露', season: 'autumn', seasonLabel: '가을 · 수(收)', isJeol: true },
+    { idx: 17, name: '상강', hanja: '霜降', season: 'autumn', seasonLabel: '가을 · 수(收)', isJeol: false },
+    { idx: 18, name: '입동', hanja: '立冬', season: 'winter', seasonLabel: '겨울 · 장(藏)', isJeol: true },
+    { idx: 19, name: '소설', hanja: '小雪', season: 'winter', seasonLabel: '겨울 · 장(藏)', isJeol: false },
+    { idx: 20, name: '대설', hanja: '大雪', season: 'winter', seasonLabel: '겨울 · 장(藏)', isJeol: true },
+    { idx: 21, name: '동지', hanja: '冬至', season: 'winter', seasonLabel: '겨울 · 장(藏)', isJeol: false },
+    { idx: 22, name: '소한', hanja: '小寒', season: 'winter', seasonLabel: '겨울 · 장(藏)', isJeol: true },
+    { idx: 23, name: '대한', hanja: '大寒', season: 'winter', seasonLabel: '겨울 · 장(藏)', isJeol: false },
+  ];
+
   // --------------------------------------------------------------------------
   // [A] 실험·가중치 설정값 (규칙 수정 시 이 블록부터 조정)
   // --------------------------------------------------------------------------
   const DEFAULT_CONFIG = {
-    version: 'v0.2-daystem-monthbranch',
+    version: 'v0.3-24terms-anchor',
 
     // 기본 순환 주기 (60년 고정 / 비교군 검증 시 48, 50, 72 등 대입 가능)
     period: 60,
@@ -49,7 +82,7 @@
       afterCount: 2,  // 출생 이후(앞으로) 2개
     },
 
-    // 4계절 기본 구간 (60년 주기 기준 비율: 0.0 ~ 1.0)
+    // 4계절 기본 구간 (24절기 6칸씩 = 15년씩)
     seasonRatios: [
       { key: 'spring', label: '봄 · 생(生)', start: 0.0,  end: 0.25 },
       { key: 'summer', label: '여름 · 장(長)', start: 0.25, end: 0.50 },
@@ -79,6 +112,102 @@
   // 작은 유틸: 음수 안전 나머지 연산
   function mod(n, m) {
     return ((n % m) + m) % m;
+  }
+
+  // 날짜 유틸 (타임존 오차 없는 YYYY-MM-DD 순수 정수 계산)
+  function daysInMonth(year, month) {
+    return new Date(Date.UTC(year, month, 0)).getUTCDate();
+  }
+
+  function parseDateStr(dateStr) {
+    if (!dateStr || typeof dateStr !== 'string') return null;
+    const parts = dateStr.split('-').map(Number);
+    if (parts.length !== 3 || parts.some((v) => !Number.isFinite(v))) return null;
+    const [y, m, d] = parts;
+    if (m < 1 || m > 12 || d < 1 || d > 31) return null;
+    return { y, m, d: Math.min(d, daysInMonth(y, m)) };
+  }
+
+  function formatDateStr(y, m, d) {
+    const yy = String(y).padStart(4, '0');
+    const mm = String(m).padStart(2, '0');
+    const dd = String(d).padStart(2, '0');
+    return `${yy}-${mm}-${dd}`;
+  }
+
+  function addMonthsToDateStr(dateStr, deltaMonths) {
+    const parsed = parseDateStr(dateStr);
+    if (!parsed) return dateStr || '2000-02-04';
+    const intMonths = Math.floor(deltaMonths);
+    const fracMonths = deltaMonths - intMonths;
+    const total = (parsed.y * 12 + (parsed.m - 1)) + intMonths;
+    const ny = Math.floor(total / 12);
+    const nm = mod(total, 12) + 1;
+    const nd = Math.min(parsed.d, daysInMonth(ny, nm));
+
+    if (Math.abs(fracMonths) < 1e-6) {
+      return formatDateStr(ny, nm, nd);
+    }
+    const extraDays = Math.round(fracMonths * 30.4375);
+    const dt = new Date(Date.UTC(ny, nm - 1, nd) + extraDays * 86400000);
+    return formatDateStr(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
+  }
+
+  function addDaysToDateStr(dateStr, deltaDays) {
+    const parsed = parseDateStr(dateStr);
+    if (!parsed) return dateStr || '2000-02-04';
+    const dt = new Date(Date.UTC(parsed.y, parsed.m - 1, parsed.d) + Math.round(deltaDays) * 86400000);
+    return formatDateStr(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
+  }
+
+  // 두 날짜(YYYY-MM-DD) 사이의 개월 수 (end - start)
+  // 월말 보정 포함: 예) 2024-02-29 -> 2029-02-28 === 정확히 60.0개월
+  function diffMonthsBetweenDates(startStr, endStr) {
+    const a = parseDateStr(startStr);
+    const b = parseDateStr(endStr);
+    if (!a || !b) return 0;
+
+    let monthDiff = (b.y - a.y) * 12 + (b.m - a.m);
+    const aIsLast = a.d === daysInMonth(a.y, a.m);
+    const bIsLast = b.d === daysInMonth(b.y, b.m);
+    let dayDiff = 0;
+
+    if (a.d === b.d || (bIsLast && a.d > b.d) || (aIsLast && bIsLast)) {
+      dayDiff = 0;
+    } else {
+      dayDiff = b.d - a.d;
+    }
+
+    const baseDays = daysInMonth(b.y, b.m) || 30;
+    return monthDiff + dayDiff / baseDays;
+  }
+
+  // 기준 시간점(anchorDate) 기준으로 특정 cycleNumber(0=기준 주기, -1=이전 60년, +1=다음 60년)의 24절기 표 생성
+  function buildCycle24Schedule(anchorDateStr, cycleNumber, period) {
+    const p = typeof period === 'number' && period > 0 ? period : 60;
+    const cNum = typeof cycleNumber === 'number' ? cycleNumber : 0;
+    const stepYears = p / 24;          // 60년 기준 2.5년
+    const stepMonths = stepYears * 12; // 60년 기준 30개월
+
+    return SOLAR_TERMS_24.map((term) => {
+      const step = cNum * 24 + term.idx;
+      const startMonths = step * stepMonths;
+      const endMonths = (step + 1) * stepMonths;
+      const startDate = addMonthsToDateStr(anchorDateStr, startMonths);
+      const endDate = addMonthsToDateStr(anchorDateStr, endMonths);
+      return {
+        ...term,
+        step,
+        cycleNumber: cNum,
+        stepYears,
+        stepMonths,
+        offsetYears: Number((step * stepYears).toFixed(2)),
+        offsetYearsInCycle: Number((term.idx * stepYears).toFixed(2)),
+        startDate,
+        endDate,
+        startYM: startDate.slice(0, 7).replace('-', '.'),
+      };
+    });
   }
 
   // 결정적(재현 가능한) 의사난수: 백테스팅 무작위 대조군(random t0)용
@@ -176,8 +305,6 @@
 
     const buildItem = (index, key, label, idx60) => {
       const info = getGanjiInfo(idx60);
-      // t0 = (birthYear의 60갑자 - 후보 60갑자) mod 60
-      // => 해당 후보 연도(age = candidateYear - birthYear)에서 phase = mod(t0 + age, 60) === 0 (입춘 시작!)
       const t0 = mod(birthIdx60 - idx60, 60);
       const years = getCandidateYears(birthYear, idx60, yearRange.beforeCount, yearRange.afterCount);
       return {
@@ -224,7 +351,6 @@
   // [C-2] 후보 1 vs 후보 2 판별 슬롯 (차후 2차 판별 로직 작성 위치)
   // --------------------------------------------------------------------------
   function selectCandidate(saju, candidates, options) {
-    // 1) 화면에서 사용자가 직접 후보 1/2를 눌러 비교할 때 우선 적용
     if (options && (options.candidateIndex === 0 || options.candidateIndex === 1)) {
       return {
         index: options.candidateIndex,
@@ -235,12 +361,6 @@
 
     /* ------------------------------------------------------------------------
      * TODO: 차후 후보 1 vs 후보 2 자동 판별 로직을 여기에 구현하세요.
-     *
-     * 사용 가능 재료:
-     *   saju.pillars (year/month/day/hour), saju.elCounts, saju.daeunList,
-     *   saju.daeunStartAge, saju.gender, saju.isForward, candidates[0], candidates[1]
-     *
-     * 반환: { index: 0 또는 1, selectedBy: 'auto_rule', note: '판별 근거' }
      * ---------------------------------------------------------------------- */
     return {
       index: 0,
@@ -276,7 +396,6 @@
     const dayStem = saju.pillars.day.stem;
     const candidateBundle = buildStartPointCandidates(saju, cfg);
 
-    // 1) 수동 지정 모드 (특정 t0 테스트용)
     if (mode === 'manual' && typeof cfg.manualT0 === 'number') {
       const t0 = mod(cfg.manualT0, period);
       return {
@@ -293,7 +412,6 @@
       };
     }
 
-    // 2) 무작위 대조군 모드 (실증 비교·백테스팅용)
     if (mode === 'random') {
       const seed = (saju.birthYear || 2000) * 10000 + (saju.birthMonth || 1) * 100 + (saju.birthDay || 1);
       const t0 = Math.floor(seededPseudoRandom(seed) * period);
@@ -311,7 +429,6 @@
       };
     }
 
-    // 3) ★ 일간 + 월지 기반 1차 후보군 공식 (현재 기본값)
     if (mode === 'custom') {
       const selection = selectCandidate(saju, candidateBundle.candidates, options);
       const chosen = candidateBundle.candidates[selection.index] || candidateBundle.candidates[0];
@@ -338,7 +455,6 @@
       };
     }
 
-    // 4) 초기 임시 공식 (placeholder)
     const t0 = mod(monthOrder * 5 + dayStem * 2, period);
     return {
       t0,
@@ -386,31 +502,58 @@
 
   // --------------------------------------------------------------------------
   // [E] 통합 평가 함수 evaluate(...)
+  //     options.anchorDate / options.currentDate 전달 시:
+  //       선택된 anchorDate 가 '입춘(0번)'이 되고 60년을 24절기(2.5년/칸)로 분할 평가
   // --------------------------------------------------------------------------
   function evaluate(saju, age, solarMonthIdx, baseState, options) {
     const cfg = Object.assign({}, DEFAULT_CONFIG, options || {});
     const startPoint = getStartPoint(saju, options);
     const period = startPoint.period;
+    const stepYears = period / 24;          // 60년 -> 2.5년
+    const stepMonths = stepYears * 12;      // 60년 -> 30개월
 
-    // 위상 계산: (기산점 + 나이) mod T
-    const phase = mod(startPoint.t0 + age, period);
+    const anchorDate = options && parseDateStr(options.anchorDate) ? options.anchorDate : null;
+    const currentDate = options && parseDateStr(options.currentDate) ? options.currentDate : null;
+
+    let phase;
+    let yearsFromAnchor = null;
+    let monthsFromAnchor = null;
+    let cycleNumber = 0;
+
+    if (anchorDate && currentDate) {
+      monthsFromAnchor = diffMonthsBetweenDates(anchorDate, currentDate);
+      yearsFromAnchor = monthsFromAnchor / 12;
+      phase = mod(yearsFromAnchor, period);
+      cycleNumber = Math.floor((monthsFromAnchor + 0.01) / (period * 12));
+    } else {
+      phase = mod(startPoint.t0 + age, period);
+      yearsFromAnchor = phase;
+      monthsFromAnchor = phase * 12;
+    }
+
     const phaseNorm = phase / period; // 0.0 ~ 1.0
+    const slot24 = mod(Math.floor(phase / stepYears + 1e-4), 24);
+    const term24Base = SOLAR_TERMS_24[slot24];
+    const step = cycleNumber * 24 + slot24;
 
-    // 주기 1바퀴(T) 안에 상승·하강이 정확히 1번 끝나도록 2π 사용
+    const cycleTerm24 = {
+      ...term24Base,
+      step,
+      cycleNumber,
+      stepYears,
+      stepMonths,
+      offsetYearsFromAnchor: Number(yearsFromAnchor.toFixed(2)),
+      offsetYearsInCycle: Number((slot24 * stepYears).toFixed(2)),
+      anchorDate,
+      currentDate,
+      slotStartDate: anchorDate ? addMonthsToDateStr(anchorDate, step * stepMonths) : null,
+      slotEndDate: anchorDate ? addMonthsToDateStr(anchorDate, (step + 1) * stepMonths) : null,
+    };
+
+    const cycleSeason = term24Base.season;
+    const cyclePhase = term24Base.seasonLabel;
     const cycleWave = -Math.cos(2 * Math.PI * phaseNorm);
 
-    // 4계절 구간 판별
-    let seasonInfo = cfg.seasonRatios[0];
-    for (const s of cfg.seasonRatios) {
-      if (phaseNorm >= s.start && phaseNorm < s.end) {
-        seasonInfo = s;
-        break;
-      }
-    }
-    const cycleSeason = seasonInfo.key;
-    const cyclePhase = seasonInfo.label;
-
-    // 외부 환경 E(t) 결합
     const environment = getEnvironment(
       {
         solarMonthIdx,
@@ -461,6 +604,7 @@
       cycleWave: Number(cycleWave.toFixed(4)),
       cyclePhase,
       cycleSeason,
+      cycleTerm24,
       temp,
       wind,
       moodTag,
@@ -486,12 +630,14 @@
             hour: saju.pillars.hour ? saju.pillars.hour.stemChar + saju.pillars.hour.branchChar : null,
           }
         : null,
-      age: Math.round(age),
+      age: Number(age.toFixed ? age.toFixed(2) : age),
       solarMonthIdx,
       engineVersion: evaluated?.engineVersion || DEFAULT_CONFIG.version,
       startPointMode: evaluated?.startPoint?.mode || null,
       selectedCandidate: evaluated?.startPoint?.selectedCandidate?.text || null,
-      candidateYears: evaluated?.startPoint?.selectedCandidate?.years?.all?.map((x) => x.year) || [],
+      anchorDate: evaluated?.cycleTerm24?.anchorDate || null,
+      currentDate: evaluated?.cycleTerm24?.currentDate || null,
+      term24: evaluated?.cycleTerm24?.name || null,
       t0: evaluated?.startPoint?.t0 ?? null,
       period: evaluated?.period ?? null,
       phase: evaluated?.phase60 ?? null,
@@ -505,6 +651,14 @@
   // 전역 등록 (app.jsx에서 window.CycleEngine 으로 호출)
   global.CycleEngine = {
     config: DEFAULT_CONFIG,
+    SOLAR_TERMS_24,
+    daysInMonth,
+    parseDateStr,
+    formatDateStr,
+    addMonthsToDateStr,
+    addDaysToDateStr,
+    diffMonthsBetweenDates,
+    buildCycle24Schedule,
     getPeriod,
     getGanjiInfo,
     getCandidateYears,
