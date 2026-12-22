@@ -1,5 +1,5 @@
 /* ============================================================================
- * 운명 파노라마 v1.0 — 사주 8자 엔진 & 자연순환 시뮬레이터 (GitHub Pages용 app.jsx)
+ * 운명 파노라마 v1.1 — 사주 8자 엔진 & 인물 DB & UI (cycleEngine.js 연동)
  * - 1차 만세력 엔진: 태양 황경(Meeus 근사) 기반 12절기 입절, 진태양시(-30분), 야자시,
  *   4주 8자, 십신, 오행 분포, 10년 대운(순행/역행), 세운, 월운, 지지 충 판별
  * - 인물 DB: localStorage 저장/불러오기/수정/삭제 + JSON 내보내기/가져오기
@@ -279,20 +279,43 @@ const SajuEngine = {
       });
     }
 
-    // 자연순환 60년 기산 위상 (월지 계절 + 일간 오행 기반 초기 위상 0~59)
-    const naturalStartPhase = ((mOrder * 5) + (dStem * 2)) % 60;
-
-    return {
+    // 1차 만세력 결과 (2차 CycleEngine 기산점 계산에 필요한 원시 값 포함)
+    const sajuCore = {
       birthYear: y,
+      birthMonth: m,
+      birthDay: d,
+      birthHour: unknownTime ? null : hh,
+      birthMinute: unknownTime ? null : mm,
       sajuYear,
       gender,
       isForward,
       daeunStartAge,
+      monthOrder: mOrder,
       termName: currTerm.name,
+      utcMs,
+      currTermUtc: currTerm.utc,
+      nextTermUtc: nextTerm.utc,
       pillars,
       elCounts,
       daeunList,
-      naturalStartPhase,
+    };
+
+    // 2차 자연순환 기산점(t0)은 cycleEngine.js 에 위임 (미로드 시 임시 폴백)
+    const startPoint = window.CycleEngine
+      ? window.CycleEngine.getStartPoint(sajuCore)
+      : {
+          t0: ((mOrder * 5) + (dStem * 2)) % 60,
+          period: 60,
+          mode: 'fallback',
+          modeLabel: '임시 폴백',
+          reason: 'cycleEngine.js 미로드 상태',
+          meta: {},
+        };
+
+    return {
+      ...sajuCore,
+      startPoint,
+      naturalStartPhase: startPoint.t0,
     };
   },
 
@@ -314,90 +337,80 @@ const SajuEngine = {
     const wolBranch = (mIdx + 2) % 12;
     const termInfo = SOLAR_TERMS_12[mIdx];
 
-    // 60년 자연순환 위상 (0~59)
-    const phase60 = ((saju.naturalStartPhase + age) % 60 + 60) % 60;
-    let cyclePhase = '봄 · 생(生)';
-    let cycleSeason = 'spring';
-    if (phase60 >= 15 && phase60 < 30) {
-      cyclePhase = '여름 · 장(長)';
-      cycleSeason = 'summer';
-    } else if (phase60 >= 30 && phase60 < 45) {
-      cyclePhase = '가을 · 수(收)';
-      cycleSeason = 'autumn';
-    } else if (phase60 >= 45) {
-      cyclePhase = '겨울 · 장(藏)';
-      cycleSeason = 'winter';
-    }
-
-    // 지지 충(沖) 판별 (세운/월운이 원국 월지·일지 또는 대운 지지와 충하는지)
+    // 지지 충(沖) 판별 (1차 만세력 관계 신호)
     const chungTargets = [saju.pillars.day.branch, saju.pillars.month.branch, daeun.branch];
     const hasSeunChung = chungTargets.some((b) => isChung(b, seunBranch));
     const hasWolChung = isChung(saju.pillars.day.branch, wolBranch);
 
-    // 체감 온도 & 풍속 산출 (자연순환 계절 + 절기월 + 대운/세운 오행 반영)
-    const seasonBaseTemp = { spring: 15, summer: 31, autumn: 12, winter: -7 };
-    const monthBaseTemp = [4, 10, 16, 22, 27, 32, 28, 21, 13, 5, -3, -9][mIdx];
-    const elTempMod = [1, 5, 0, -2, -5]; // 목·화·토·금·수
-    const temp = Math.round(
-      seasonBaseTemp[cycleSeason] * 0.52 +
-        monthBaseTemp * 0.36 +
-        elTempMod[daeun.branchEl] * 0.6 +
-        elTempMod[seunBranch ? BRANCH_ELEMENT[seunBranch] : 0] * 0.4
-    );
+    const seun = {
+      stem: seunStem,
+      branch: seunBranch,
+      text: STEMS[seunStem] + BRANCHES[seunBranch],
+      hanja: STEMS_HANJA[seunStem] + BRANCHES_HANJA[seunBranch],
+      stemEl: STEM_ELEMENT[seunStem],
+      branchEl: BRANCH_ELEMENT[seunBranch],
+      sipsin: getSipsin(saju.pillars.day.stem, seunStem),
+    };
 
-    let wind = 8 + (hasSeunChung ? 26 : 0) + (hasWolChung ? 14 : 0);
-    if (cycleSeason === 'winter') wind += 9;
-    if (cycleSeason === 'autumn') wind += 6;
+    const wolun = {
+      stem: wolStem,
+      branch: wolBranch,
+      text: STEMS[wolStem] + BRANCHES[wolBranch],
+      termName: termInfo.name,
+      monthIdx: mIdx,
+    };
 
-    // 체감 분위기 문장
-    let moodTitle = '평온한 순환의 시기';
-    let moodDesc = '계절의 리듬에 맞춰 꾸준히 씨앗을 가꾸기 좋은 안정적인 기류입니다.';
-    if (hasSeunChung) {
-      moodTitle = '강풍 · 변동과 돌파의 기류';
-      moodDesc = `올해 세운(${STEMS[seunStem]}${BRANCHES[seunBranch]})에 충(沖)이 걸려 변화의 바람이 강합니다. 무리한 확장보다 방향 점검과 유연한 대응이 유리합니다.`;
-    } else if (temp <= 1) {
-      moodTitle = '한겨울 · 저장과 내실의 시간';
-      moodDesc = '차가운 공기가 감도는 저장기입니다. 바깥 원정보다 체력 회복, 지식 축적, 다음 봄을 위한 설계에 보너스가 붙습니다.';
-    } else if (temp >= 26) {
-      moodTitle = '한여름 · 확장과 과열 경계';
-      moodDesc = '태양 에너지가 정점에 달한 성장기입니다. 추진력과 성과가 극대화되지만 체력·멘탈 과열 관리가 핵심 변수입니다.';
-    } else if (cycleSeason === 'autumn') {
-      moodTitle = '가을 · 수확과 가지치기';
-      moodDesc = '선선한 바람 속에 결실을 거두는 시기입니다. 그동안 벌여둔 일을 자산화하고 불필요한 가지를 정리할 때입니다.';
-    } else if (cycleSeason === 'spring') {
-      moodTitle = '봄 · 탐색과 파종의 아침';
-      moodDesc = '안개가 걷히고 새싹이 돋는 오르막입니다. 작은 시도와 새로운 배움, 인맥의 씨앗을 뿌리기에 최적의 날씨입니다.';
-    }
+    const baseState = { daeun, seun, wolun, hasSeunChung, hasWolChung };
+
+    // 2차 자연순환 엔진(cycleEngine.js)에 평가 위임 (미로드 시 안전한 임시 폴백)
+    const evaluated = window.CycleEngine
+      ? window.CycleEngine.evaluate(saju, age, mIdx, baseState)
+      : (() => {
+          const phase60 = ((saju.naturalStartPhase + age) % 60 + 60) % 60;
+          const cycleSeason =
+            phase60 < 15 ? 'spring' : phase60 < 30 ? 'summer' : phase60 < 45 ? 'autumn' : 'winter';
+          const cyclePhase =
+            phase60 < 15
+              ? '봄 · 생(生)'
+              : phase60 < 30
+              ? '여름 · 장(長)'
+              : phase60 < 45
+              ? '가을 · 수(收)'
+              : '겨울 · 장(藏)';
+          return {
+            startPoint: saju.startPoint || { t0: saju.naturalStartPhase, period: 60, mode: 'fallback', modeLabel: '임시 폴백', reason: 'cycleEngine.js 미로드' },
+            period: 60,
+            phase60,
+            cycleWave: -Math.cos((2 * Math.PI * phase60) / 60),
+            cyclePhase,
+            cycleSeason,
+            temp: cycleSeason === 'winter' ? -5 : cycleSeason === 'summer' ? 28 : 14,
+            wind: hasSeunChung ? 34 : 12,
+            moodTag: 'fallback',
+            moodTitle: 'cycleEngine.js 연결 대기 중',
+            moodDesc: 'index.html 과 같은 폴더에 cycleEngine.js 를 올리면 사용자 정의 기산점 엔진이 연동됩니다.',
+          };
+        })();
 
     return {
       age: Math.round(age),
       currentYear,
       daeun,
-      seun: {
-        stem: seunStem,
-        branch: seunBranch,
-        text: STEMS[seunStem] + BRANCHES[seunBranch],
-        hanja: STEMS_HANJA[seunStem] + BRANCHES_HANJA[seunBranch],
-        stemEl: STEM_ELEMENT[seunStem],
-        branchEl: BRANCH_ELEMENT[seunBranch],
-        sipsin: getSipsin(saju.pillars.day.stem, seunStem),
-      },
-      wolun: {
-        stem: wolStem,
-        branch: wolBranch,
-        text: STEMS[wolStem] + BRANCHES[wolBranch],
-        termName: termInfo.name,
-        monthIdx: mIdx,
-      },
-      phase60,
-      cyclePhase,
-      cycleSeason,
+      seun,
+      wolun,
       hasSeunChung,
       hasWolChung,
-      temp,
-      wind,
-      moodTitle,
-      moodDesc,
+      startPoint: evaluated.startPoint,
+      period: evaluated.period,
+      phase60: evaluated.phase60,
+      cycleWave: evaluated.cycleWave,
+      cyclePhase: evaluated.cyclePhase,
+      cycleSeason: evaluated.cycleSeason,
+      temp: evaluated.temp,
+      wind: evaluated.wind,
+      moodTag: evaluated.moodTag,
+      moodTitle: evaluated.moodTitle,
+      moodDesc: evaluated.moodDesc,
     };
   },
 };
@@ -1470,6 +1483,10 @@ function DetailModal({ person, saju, currentAge, onJumpAge, onClose }) {
               {person.gender === 'M' ? '남성' : '여성'} · 절기 {saju.termName} ·{' '}
               {saju.isForward ? '순행' : '역행'} ({saju.daeunStartAge}대운)
             </p>
+            <p className="text-[11px] text-sky-300/90 mt-1">
+              기산점 t₀: <b>{saju.startPoint?.t0 ?? saju.naturalStartPhase}</b> / 주기 {saju.startPoint?.period ?? 60}년 ·{' '}
+              {saju.startPoint?.modeLabel || '임시 공식'} ({saju.startPoint?.reason || ''})
+            </p>
           </div>
           <button onClick={onClose} className="text-slate-400 hover:text-white text-lg">✕</button>
         </div>
@@ -1770,7 +1787,7 @@ function App() {
                     {ageState.age}세 ({ageState.currentYear}년)
                   </span>
                   <span className="px-2 py-0.5 rounded-full bg-white/10 text-slate-100 font-semibold">
-                    60년 순환: {ageState.cyclePhase}
+                    {ageState.period || 60}년 순환: {ageState.cyclePhase}
                   </span>
                 </div>
 
@@ -1786,9 +1803,12 @@ function App() {
                   </span>
                 </div>
 
-                <div className="flex items-center gap-4 mt-3 text-xs text-slate-200">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-3 text-xs text-slate-200">
                   <span>🌡️ 체감 <b>{activeClimate.temp}°C</b></span>
                   <span>💨 풍속 <b>{Math.round(activeClimate.wind)} km/h</b></span>
+                  <span className="text-sky-200/90 text-[11px]">
+                    t₀ <b>{ageState.startPoint?.t0 ?? 0}</b> · 위상 <b>{ageState.phase60}</b>
+                  </span>
                   {activeClimate.chung && (
                     <span className="text-rose-300 font-bold">⚡ 지지 충(沖) 변동</span>
                   )}
