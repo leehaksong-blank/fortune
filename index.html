@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <link rel="icon" href="data:," />
-  <title>운명 파노라마 v1.6 — 모바일·PC 자동 대응 & 24절기 커스텀 배경</title>
+  <title>운명 파노라마 v1.7 — 모바일 가로·세로 스크롤 보정 & 24절기 배경</title>
 
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
@@ -47,6 +47,16 @@
     .no-scrollbar {
       -ms-overflow-style: none;
       scrollbar-width: none;
+    }
+    .scroll-touch-x {
+      -webkit-overflow-scrolling: touch;
+      touch-action: pan-x;
+      overscroll-behavior-x: contain;
+    }
+    .scroll-touch-y {
+      -webkit-overflow-scrolling: touch;
+      touch-action: pan-y;
+      overscroll-behavior-y: contain;
     }
     input, textarea, select {
       user-select: text;
@@ -98,9 +108,9 @@
   <div id="root"></div>
 
   <!-- 2차: 자연순환 기산점(t₀) & 60년 24절기 엔진 (연구·수정용, import/export 금지) -->
-  <script src="./cycleEngine.js?v=6"></script>
+  <script src="./cycleEngine.js?v=7"></script>
 
   <!-- 1차: 만세력(8자) + 인물 DB + 파노라마 화면 UI (app.jsx) -->
-  <script type="text/babel" data-presets="react" src="./app.jsx?v=6"></script>
+  <script type="text/babel" data-presets="react" src="./app.jsx?v=7"></script>
 </body>
 </html>

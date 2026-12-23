@@ -1,5 +1,5 @@
 /* ============================================================================
- * 운명 파노라마 v1.6 — PC·모바일 디바이스 자동 인식 & 24절기 커스텀 배경 시뮬레이터
+ * 운명 파노라마 v1.7 — 모바일 가로·세로 스크롤 보정 & 24절기 커스텀 배경 시뮬레이터
  * - 1차 만세력 엔진: 태양 황경(Meeus 근사) 기반 12절기 입절, 진태양시(-30분), 야자시,
  *   4주 8자, 십신, 오행 분포, 10년 대운(순행/역행), 세운, 월운, 지지 충 판별
  * - 인물 DB: localStorage 저장/불러오기/수정/삭제 + JSON 내보내기/가져오기
@@ -1426,7 +1426,7 @@ function PersonFormModal({ initialPerson, onSave, onClose }) {
           <button onClick={onClose} className="text-slate-400 hover:text-white text-lg">✕</button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-5 space-y-4 max-h-[82vh] overflow-y-auto">
+        <form onSubmit={handleSubmit} className="p-5 space-y-4 max-h-[80dvh] overflow-y-auto scroll-touch-y">
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-xs text-slate-300 mb-1">이름 / 별칭</label>
@@ -1682,7 +1682,7 @@ function LoadPeopleModal({ people, activeId, onSelect, onEdit, onDelete, onImpor
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
-      <div className="w-full max-w-2xl rounded-2xl bg-slate-900/95 border border-white/15 shadow-2xl overflow-hidden flex flex-col max-h-[85vh]">
+      <div className="w-full max-w-2xl rounded-2xl bg-slate-900/95 border border-white/15 shadow-2xl overflow-hidden flex flex-col max-h-[85dvh]">
         <div className="flex items-center justify-between px-5 py-4 border-b border-white/10">
           <h2 className="text-base font-bold text-white">📂 인물 저장소 ({people.length}명)</h2>
           <button onClick={onClose} className="text-slate-400 hover:text-white text-lg">✕</button>
@@ -1717,7 +1717,7 @@ function LoadPeopleModal({ people, activeId, onSelect, onEdit, onDelete, onImpor
           />
         </div>
 
-        <div className="p-4 overflow-y-auto space-y-2.5 flex-1">
+        <div className="p-4 overflow-y-auto scroll-touch-y space-y-2.5 flex-1 min-h-0">
           {filtered.map((p) => {
             const s = SajuEngine.calculate(p);
             const isActive = p.id === activeId;
@@ -1800,7 +1800,7 @@ function DetailModal({ person, saju, currentAge, selectedCandidateIdx, activeAnc
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
-      <div className="w-full max-w-2xl rounded-2xl bg-slate-900/95 border border-white/15 shadow-2xl overflow-hidden flex flex-col max-h-[86vh]">
+      <div className="w-full max-w-2xl rounded-2xl bg-slate-900/95 border border-white/15 shadow-2xl overflow-hidden flex flex-col max-h-[86dvh]">
         <div className="flex items-center justify-between px-5 py-4 border-b border-white/10">
           <div>
             <h2 className="text-base font-bold text-white">📊 {person.name} — 명식 및 대운 상세</h2>
@@ -1817,7 +1817,7 @@ function DetailModal({ person, saju, currentAge, selectedCandidateIdx, activeAnc
           <button onClick={onClose} className="text-slate-400 hover:text-white text-lg">✕</button>
         </div>
 
-        <div className="p-5 overflow-y-auto space-y-5">
+        <div className="p-5 overflow-y-auto scroll-touch-y space-y-5 flex-1 min-h-0">
           {/* 4주 8자 상세 */}
           <div className="grid grid-cols-4 gap-2.5 text-center">
             {[
@@ -2324,7 +2324,7 @@ function App() {
         age={age}
         termIdx={activeTermIdx}
         hasCustomBg={hasCustomBg}
-        enableDrag={!(isMobile && isTouch)}
+        enableDrag={!isTouch}
         onScrubAge={handleScrubAge}
       />
 
@@ -2341,7 +2341,7 @@ function App() {
       {/* HUD 레이어 (PC 와이드 / 모바일 터치 자동 전환) */}
       {!cinemaMode && (
         <div
-          className={`pointer-events-none fixed inset-0 z-20 flex flex-col justify-between ${
+          className={`pointer-events-none fixed inset-0 z-20 w-full max-w-full overflow-hidden flex flex-col justify-between ${
             isMobile ? 'p-2.5 gap-2' : 'p-3 sm:p-5 gap-2'
           }`}
           style={
@@ -2421,7 +2421,7 @@ function App() {
 
               {/* 모바일 펼침 메뉴 (기능 버튼 + 기후 프리셋) */}
               {mobileMenuOpen && (
-                <div className="p-3 rounded-2xl bg-slate-950/90 border border-white/15 backdrop-blur-lg shadow-2xl space-y-2.5">
+                <div className="p-3 rounded-2xl bg-slate-950/90 border border-white/15 backdrop-blur-lg shadow-2xl space-y-2.5 max-h-[60dvh] overflow-y-auto scroll-touch-y">
                   <div className="grid grid-cols-2 gap-1.5">
                     <button
                       onClick={() => {
@@ -2598,7 +2598,7 @@ function App() {
               )}
 
               {ageState && mobileHudOpen && (
-                <div className="pointer-events-auto w-full max-h-[46dvh] overflow-y-auto p-3.5 rounded-2xl bg-slate-950/80 border border-white/15 backdrop-blur-md shadow-xl space-y-2.5">
+                <div className="pointer-events-auto w-full max-h-[48dvh] overflow-y-auto scroll-touch-y p-3.5 rounded-2xl bg-slate-950/80 border border-white/15 backdrop-blur-md shadow-xl space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-baseline gap-1.5">
                       <span className="font-black text-sky-300 text-xs">{cursorDateStr}</span>
@@ -2850,7 +2850,7 @@ function App() {
           )}
 
           {/* ================= 하단 도크: 시간점(입춘) · ±2.5년 이동 · 24절기 바 ================= */}
-          <div className={`pointer-events-auto shrink-0 rounded-2xl bg-slate-950/75 border border-white/15 backdrop-blur-md shadow-2xl ${isMobile ? 'p-2.5 space-y-2' : 'p-3 space-y-2'}`}>
+          <div className={`pointer-events-auto w-full min-w-0 max-w-full shrink-0 rounded-2xl bg-slate-950/75 border border-white/15 backdrop-blur-md shadow-2xl ${isMobile ? 'p-2.5 space-y-2' : 'p-3 space-y-2'}`}>
             <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               <button
                 onClick={() => setIsAutoTravel((v) => !v)}
@@ -2957,7 +2957,7 @@ function App() {
 
             {/* 60년 24절기 바: PC는 2줄×12칸 / 모바일은 1줄 가로 스와이프 */}
             {schedule24.length > 0 && (
-              <div className="space-y-1.5">
+              <div className="w-full min-w-0 space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
                   <div className="flex items-center gap-1">
                     {(anchorAge > 0.5 || currentCycleNumber < 0 || viewCycleNum < 0) && (
@@ -3021,7 +3021,7 @@ function App() {
                 <div
                   className={
                     isMobile
-                      ? 'flex items-center gap-1.5 overflow-x-auto no-scrollbar snap-x pb-0.5'
+                      ? 'flex w-full min-w-0 items-center gap-1.5 overflow-x-auto scroll-touch-x pb-1'
                       : 'grid grid-cols-6 sm:grid-cols-12 gap-1'
                   }
                 >
@@ -3036,7 +3036,7 @@ function App() {
                         onClick={() => handleJumpTerm24(t.idx)}
                         title={`${getCycleLabel(viewCycleNum)} · ${t.name}(${t.hanja}) · ${formatCompactAge(t.startAge)} · ${t.startDate} ~ ${t.endDate} (기준 ${t.offsetYears >= 0 ? '+' : ''}${t.offsetYears}년)`}
                         className={`${
-                          isMobile ? 'shrink-0 min-w-[54px] py-1.5 px-1.5 snap-center' : 'py-1 px-0.5'
+                          isMobile ? 'shrink-0 min-w-[58px] py-1.5 px-1.5' : 'py-1 px-0.5'
                         } rounded-lg border leading-tight transition cursor-pointer ${
                           isActive ? st.active : st.idle
                         }`}
