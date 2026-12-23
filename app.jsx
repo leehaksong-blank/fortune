@@ -1,5 +1,5 @@
 /* ============================================================================
- * 운명 파노라마 v1.4 — 기산점 후보 ①·② 입춘 기준 1주기/2주기 24절기(2.5년/칸) 탭 전환
+ * 운명 파노라마 v1.5 — 24절기별 커스텀 배경(backgrounds/01~24) 크로스페이드 + 날씨 오버레이
  * - 1차 만세력 엔진: 태양 황경(Meeus 근사) 기반 12절기 입절, 진태양시(-30분), 야자시,
  *   4주 8자, 십신, 오행 분포, 10년 대운(순행/역행), 세운, 월운, 지지 충 판별
  * - 인물 DB: localStorage 저장/불러오기/수정/삭제 + JSON 내보내기/가져오기
@@ -658,12 +658,122 @@ const SEASON_PALETTES = {
   },
 };
 
-function PanoramaCanvas({ climate, age, onScrubAge }) {
+// 24절기 커스텀 배경 이미지 자동 탐지 (./backgrounds/01.png -> .jpg -> .webp 순)
+const TERM_BG_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp'];
+const termBgResolveCache = new Map(); // termIdx -> Promise<string | null>
+
+function probeImageUrl(url) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve(true);
+    img.onerror = () => resolve(false);
+    img.src = url;
+  });
+}
+
+function resolveTermBackgroundUrl(termIdx) {
+  if (!Number.isInteger(termIdx) || termIdx < 0 || termIdx > 23) {
+    return Promise.resolve(null);
+  }
+  if (termBgResolveCache.has(termIdx)) {
+    return termBgResolveCache.get(termIdx);
+  }
+  const numStr = String(termIdx + 1).padStart(2, '0');
+  const promise = (async () => {
+    for (const ext of TERM_BG_EXTENSIONS) {
+      const url = `./backgrounds/${numStr}.${ext}`;
+      const ok = await probeImageUrl(url);
+      if (ok) return url;
+    }
+    return null;
+  })();
+  termBgResolveCache.set(termIdx, promise);
+  return promise;
+}
+
+function useTermBackgroundUrl(termIdx, enabled) {
+  const [bgUrl, setBgUrl] = useState(null);
+
+  useEffect(() => {
+    if (!enabled || !Number.isInteger(termIdx) || termIdx < 0 || termIdx > 23) {
+      setBgUrl(null);
+      return;
+    }
+    let cancelled = false;
+    resolveTermBackgroundUrl(termIdx).then((url) => {
+      if (!cancelled) setBgUrl(url);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [termIdx, enabled]);
+
+  return bgUrl;
+}
+
+// 24절기 배경 이미지 크로스페이드 레이어 (캔버스 뒤쪽 z-0)
+function TermBackgroundLayer({ bgUrl }) {
+  const [slots, setSlots] = useState({ a: null, b: null, active: 'a' });
+
+  useEffect(() => {
+    if (!bgUrl) return;
+    setSlots((prev) => {
+      const currentUrl = prev.active === 'a' ? prev.a : prev.b;
+      if (currentUrl === bgUrl) return prev;
+      if (prev.active === 'a') {
+        return { a: prev.a, b: bgUrl, active: 'b' };
+      }
+      return { a: bgUrl, b: prev.b, active: 'a' };
+    });
+  }, [bgUrl]);
+
+  const showA = Boolean(bgUrl && slots.active === 'a' && slots.a);
+  const showB = Boolean(bgUrl && slots.active === 'b' && slots.b);
+
+  return (
+    <div className="fixed inset-0 z-0 w-full h-full pointer-events-none overflow-hidden bg-[#070b14]">
+      {slots.a && (
+        <img
+          src={slots.a}
+          alt=""
+          draggable={false}
+          className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-700 ease-in-out ${
+            showA ? 'opacity-100' : 'opacity-0'
+          }`}
+        />
+      )}
+      {slots.b && (
+        <img
+          src={slots.b}
+          alt=""
+          draggable={false}
+          className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-700 ease-in-out ${
+            showB ? 'opacity-100' : 'opacity-0'
+          }`}
+        />
+      )}
+      {/* HUD 가독성을 위한 은은한 상·하단 비네팅 */}
+      <div
+        className={`absolute inset-0 transition-opacity duration-700 ${
+          bgUrl ? 'opacity-100' : 'opacity-0'
+        }`}
+        style={{
+          background:
+            'linear-gradient(180deg, rgba(7,11,20,0.34) 0%, rgba(7,11,20,0.04) 28%, rgba(7,11,20,0.06) 70%, rgba(7,11,20,0.42) 100%)',
+        }}
+      />
+    </div>
+  );
+}
+
+function PanoramaCanvas({ climate, age, termIdx = null, hasCustomBg = false, onScrubAge }) {
   const canvasRef = useRef(null);
   const stateRef = useRef({
     target: climate,
-    curr: { temp: 15, wind: 10, winter: 0, spring: 1, summer: 0, autumn: 0, chung: 0 },
+    curr: { temp: 15, wind: 10, winter: 0, spring: 1, summer: 0, autumn: 0, chung: 0, bgAlpha: hasCustomBg ? 1 : 0 },
     age: age,
+    termIdx: termIdx,
+    hasCustomBg: hasCustomBg,
     scrollX: age * 38,
     particles: [],
     stars: [],
@@ -680,6 +790,11 @@ function PanoramaCanvas({ climate, age, onScrubAge }) {
   useEffect(() => {
     stateRef.current.age = age;
   }, [age]);
+
+  useEffect(() => {
+    stateRef.current.termIdx = termIdx;
+    stateRef.current.hasCustomBg = hasCustomBg;
+  }, [termIdx, hasCustomBg]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -757,7 +872,10 @@ function PanoramaCanvas({ climate, age, onScrubAge }) {
       s.curr.temp = lerp(s.curr.temp, tgt.temp, 0.05);
       s.curr.wind = lerp(s.curr.wind, tgt.wind, 0.05);
       s.curr.chung = lerp(s.curr.chung, tgt.chung ? 1 : 0, 0.05);
+      s.curr.bgAlpha = lerp(s.curr.bgAlpha, s.hasCustomBg ? 1 : 0, 0.08);
       s.scrollX = lerp(s.scrollX, s.age * 42, 0.08);
+
+      ctx.clearRect(0, 0, w, h);
 
       const weights = {
         winter: s.curr.winter,
@@ -767,6 +885,14 @@ function PanoramaCanvas({ climate, age, onScrubAge }) {
       };
       const sumW = weights.winter + weights.spring + weights.summer + weights.autumn || 1;
       Object.keys(weights).forEach((k) => (weights[k] /= sumW));
+
+      const windForce = s.curr.wind * 0.035;
+      const proceduralAlpha = Math.max(0, 1 - s.curr.bgAlpha);
+
+      // 커스텀 24절기 배경 이미지가 없을 때만 기본 2D 파노라마 풍경(1~9) 렌더링
+      if (proceduralAlpha > 0.015) {
+        ctx.save();
+        ctx.globalAlpha = proceduralAlpha;
 
       // 1. 하늘 그라데이션
       const skyGrad = ctx.createLinearGradient(0, 0, 0, h * 0.78);
@@ -904,7 +1030,6 @@ function PanoramaCanvas({ climate, age, onScrubAge }) {
       ctx.fill();
 
       // 7. 바람에 흔들리는 나무들
-      const windForce = s.curr.wind * 0.035;
       const treeSpacing = 210;
       const startTree = Math.floor((s.scrollX * 0.85 - 200) / treeSpacing);
       const endTree = startTree + Math.ceil(w / treeSpacing) + 3;
@@ -1001,10 +1126,22 @@ function PanoramaCanvas({ climate, age, onScrubAge }) {
         }
       }
 
-      // 10. 날씨 파티클 (눈 / 벚꽃잎 / 낙엽 / 여름 빛가루)
+        ctx.restore();
+      }
+
+      // 10. 날씨 파티클 (눈 / 봄비 / 벚꽃잎 / 낙엽 / 여름 빛가루 — 커스텀 배경 위에도 투명 오버레이)
+      const isRainTerm = s.hasCustomBg && (s.termIdx === 1 || s.termIdx === 5 || s.termIdx === 10); // 우수·곡우·소서
+      const isIpchunCold = s.hasCustomBg && s.termIdx === 0; // 입춘: 겨울 여운의 잔눈/서리
+      const particleOpacityScale = s.hasCustomBg ? 0.68 : 1.0;
+
       for (const p of s.particles) {
-        p.x += p.vx - windForce * 3.8;
-        p.y += p.vy + (weights.winter > 0.4 ? 0.6 : 0.2);
+        if (isRainTerm) {
+          p.x += -1.2 - windForce * 2.2;
+          p.y += p.vy * 4.2 + 5.5;
+        } else {
+          p.x += p.vx - windForce * 3.8;
+          p.y += p.vy + (weights.winter > 0.4 || isIpchunCold ? 0.45 : 0.2);
+        }
         p.rot += p.vrot;
         if (p.x < -20) p.x = w + 20;
         if (p.x > w + 20) p.x = -20;
@@ -1015,28 +1152,42 @@ function PanoramaCanvas({ climate, age, onScrubAge }) {
 
         ctx.save();
         ctx.translate(p.x, p.y);
-        ctx.rotate(p.rot);
-        if (weights.winter >= 0.35) {
-          ctx.fillStyle = `rgba(240, 248, 255, ${(0.85 * weights.winter).toFixed(2)})`;
+        if (isRainTerm) {
+          ctx.strokeStyle = `rgba(220, 236, 248, ${(0.42 * particleOpacityScale).toFixed(2)})`;
+          ctx.lineWidth = 1.1;
           ctx.beginPath();
-          ctx.arc(0, 0, p.size * 0.55, 0, Math.PI * 2);
-          ctx.fill();
-        } else if (weights.spring >= 0.35) {
-          ctx.fillStyle = `rgba(255, 200, 220, ${(0.85 * weights.spring).toFixed(2)})`;
+          ctx.moveTo(0, 0);
+          ctx.lineTo(-2.5 - windForce * 1.5, 11 + p.size * 1.8);
+          ctx.stroke();
+        } else if (isIpchunCold) {
+          ctx.fillStyle = `rgba(232, 244, 255, ${(0.62 * particleOpacityScale).toFixed(2)})`;
           ctx.beginPath();
-          ctx.ellipse(0, 0, p.size * 0.9, p.size * 0.45, 0, 0, Math.PI * 2);
-          ctx.fill();
-        } else if (weights.autumn >= 0.35) {
-          ctx.fillStyle = `rgba(234, 118, 42, ${(0.85 * weights.autumn).toFixed(2)})`;
-          ctx.beginPath();
-          ctx.ellipse(0, 0, p.size, p.size * 0.5, 0, 0, Math.PI * 2);
+          ctx.arc(0, 0, p.size * 0.42, 0, Math.PI * 2);
           ctx.fill();
         } else {
-          // 여름 반짝이는 빛가루
-          ctx.fillStyle = `rgba(255, 248, 190, ${(0.45 * weights.summer).toFixed(2)})`;
-          ctx.beginPath();
-          ctx.arc(0, 0, p.size * 0.4, 0, Math.PI * 2);
-          ctx.fill();
+          ctx.rotate(p.rot);
+          if (weights.winter >= 0.35) {
+            ctx.fillStyle = `rgba(240, 248, 255, ${(0.85 * weights.winter * particleOpacityScale).toFixed(2)})`;
+            ctx.beginPath();
+            ctx.arc(0, 0, p.size * 0.55, 0, Math.PI * 2);
+            ctx.fill();
+          } else if (weights.spring >= 0.35) {
+            ctx.fillStyle = `rgba(255, 200, 220, ${(0.85 * weights.spring * particleOpacityScale).toFixed(2)})`;
+            ctx.beginPath();
+            ctx.ellipse(0, 0, p.size * 0.9, p.size * 0.45, 0, 0, Math.PI * 2);
+            ctx.fill();
+          } else if (weights.autumn >= 0.35) {
+            ctx.fillStyle = `rgba(234, 118, 42, ${(0.85 * weights.autumn * particleOpacityScale).toFixed(2)})`;
+            ctx.beginPath();
+            ctx.ellipse(0, 0, p.size, p.size * 0.5, 0, 0, Math.PI * 2);
+            ctx.fill();
+          } else {
+            // 여름 반짝이는 빛가루
+            ctx.fillStyle = `rgba(255, 248, 190, ${(0.45 * weights.summer * particleOpacityScale).toFixed(2)})`;
+            ctx.beginPath();
+            ctx.arc(0, 0, p.size * 0.4, 0, Math.PI * 2);
+            ctx.fill();
+          }
         }
         ctx.restore();
       }
@@ -1106,7 +1257,7 @@ function PanoramaCanvas({ climate, age, onScrubAge }) {
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerLeave={handlePointerUp}
-      className="fixed inset-0 w-full h-full cursor-grab active:cursor-grabbing"
+      className="fixed inset-0 z-10 w-full h-full cursor-grab active:cursor-grabbing"
     />
   );
 }
@@ -1845,6 +1996,7 @@ function App() {
   const [isAutoTravel, setIsAutoTravel] = useState(false);
   const [cinemaMode, setCinemaMode] = useState(false);
   const [soundOn, setSoundOn] = useState(false);
+  const [useTermBg, setUseTermBg] = useState(true); // 24절기 커스텀 배경(backgrounds/01~24) 사용 여부
   const [selectedCandidateIdx, setSelectedCandidateIdx] = useState(0);
   const [viewCycleNum, setViewCycleNum] = useState(0); // 하단 24절기 탭 (-1=이전 주기, 0=1주기, 1=2주기)
   const scrubResidualDaysRef = useRef(0);
@@ -1987,6 +2139,10 @@ function App() {
     };
   }, [climateOverride, ageState]);
 
+  const activeTermIdx = ageState?.cycleTerm24?.idx ?? null;
+  const activeBgUrl = useTermBackgroundUrl(activeTermIdx, useTermBg && climateOverride === 'auto');
+  const hasCustomBg = Boolean(activeBgUrl);
+
   useAmbientSound(soundOn, activeClimate.wind);
 
   const handleScrubAge = useCallback((delta) => {
@@ -2107,8 +2263,17 @@ function App() {
 
   return (
     <div className="relative w-screen h-screen overflow-hidden select-none">
-      {/* 풀스크린 2D 시네마틱 파노라마 배경 */}
-      <PanoramaCanvas climate={activeClimate} age={age} onScrubAge={handleScrubAge} />
+      {/* 24절기별 커스텀 배경 이미지 (backgrounds/01~24.png|jpg|webp 크로스페이드) */}
+      <TermBackgroundLayer bgUrl={activeBgUrl} />
+
+      {/* 풀스크린 2D 시네마틱 파노라마 배경 / 커스텀 배경 위 투명 날씨 오버레이 */}
+      <PanoramaCanvas
+        climate={activeClimate}
+        age={age}
+        termIdx={activeTermIdx}
+        hasCustomBg={hasCustomBg}
+        onScrubAge={handleScrubAge}
+      />
 
       {/* 시네마 모드 복귀 버튼 */}
       {cinemaMode && (
@@ -2181,6 +2346,23 @@ function App() {
                 }`}
               >
                 {soundOn ? '🔊 자연음 ON' : '🔇 자연음'}
+              </button>
+              <button
+                onClick={() => setUseTermBg((v) => !v)}
+                title={
+                  hasCustomBg
+                    ? `현재 적용 중: ${activeBgUrl}`
+                    : 'backgrounds/01~24.(png|jpg|webp) 파일을 넣으면 절기별 배경이 자동 적용됩니다'
+                }
+                className={`px-3 py-2 rounded-xl border text-xs font-bold backdrop-blur-md transition ${
+                  useTermBg && hasCustomBg
+                    ? 'bg-amber-500/25 border-amber-400/70 text-amber-100'
+                    : useTermBg
+                    ? 'bg-slate-950/65 border-white/20 text-slate-200 hover:bg-slate-900/90'
+                    : 'bg-slate-950/65 border-white/15 text-slate-400 hover:bg-slate-900/90'
+                }`}
+              >
+                {useTermBg ? (hasCustomBg ? '🖼️ 절기배경 ON' : '🖼️ 절기배경') : '🖼️ 기본풍경'}
               </button>
               <button
                 onClick={() => setCinemaMode(true)}
