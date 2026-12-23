@@ -1,5 +1,5 @@
 /* ============================================================================
- * 운명 파노라마 v1.3 — 시간점(입춘) 기준 60년 24절기(2.5년/칸) 연동
+ * 운명 파노라마 v1.4 — 기산점 후보 ①·② 입춘 기준 1주기/2주기 24절기(2.5년/칸) 탭 전환
  * - 1차 만세력 엔진: 태양 황경(Meeus 근사) 기반 12절기 입절, 진태양시(-30분), 야자시,
  *   4주 8자, 십신, 오행 분포, 10년 대운(순행/역행), 세운, 월운, 지지 충 판별
  * - 인물 DB: localStorage 저장/불러오기/수정/삭제 + JSON 내보내기/가져오기
@@ -172,6 +172,20 @@ function fallbackAddMonths(dateStr, deltaMonths) {
   const maxD = new Date(Date.UTC(ny, nm, 0)).getUTCDate();
   const nd = Math.min(d || 1, maxD);
   return `${String(ny).padStart(4, '0')}-${String(nm).padStart(2, '0')}-${String(nd).padStart(2, '0')}`;
+}
+
+function formatCompactAge(a) {
+  if (!Number.isFinite(a)) return '';
+  const rounded = Number(a.toFixed(1));
+  const str = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+  return rounded >= 0 ? `${str}세` : `${str}년`;
+}
+
+function getCycleLabel(cycleNum) {
+  if (cycleNum === 0) return '1주기';
+  if (cycleNum === 1) return '2주기';
+  if (cycleNum === -1) return '이전 주기';
+  return cycleNum > 1 ? `${cycleNum + 1}주기` : `${cycleNum}주기`;
 }
 
 // 24절기 계절별 버튼 스타일
@@ -1832,6 +1846,7 @@ function App() {
   const [cinemaMode, setCinemaMode] = useState(false);
   const [soundOn, setSoundOn] = useState(false);
   const [selectedCandidateIdx, setSelectedCandidateIdx] = useState(0);
+  const [viewCycleNum, setViewCycleNum] = useState(0); // 하단 24절기 탭 (-1=이전 주기, 0=1주기, 1=2주기)
   const scrubResidualDaysRef = useRef(0);
 
   // 모달 상태
@@ -1920,18 +1935,43 @@ function App() {
     [saju, age, solarCtx.monthIdx, selectedCandidateIdx, anchorDate, cursorDateStr]
   );
 
-  // 현재 주기의 60년 24절기(2.5년/칸) 일정표
+  // 기준 입춘의 출생 대비 나이(출생 전이면 음수)
+  const anchorAge = useMemo(() => {
+    const birthDate = activePerson?.birthDate;
+    if (!birthDate) return 0;
+    if (window.CycleEngine && window.CycleEngine.diffMonthsBetweenDates) {
+      return window.CycleEngine.diffMonthsBetweenDates(birthDate, anchorDate) / 12;
+    }
+    return Number(anchorDate.slice(0, 4)) - Number(birthDate.slice(0, 4));
+  }, [activePerson?.birthDate, anchorDate]);
+
+  // 현재 주기의 60년 24절기(2.5년/칸) 일정표 (탭에서 선택한 viewCycleNum 기준)
   const period = ageState?.period || saju?.startPoint?.period || 60;
   const stepYears = period / 24;          // 60년 기준 2.5년
   const stepMonths = stepYears * 12;      // 60년 기준 30개월
   const currentCycleNumber = ageState?.cycleTerm24?.cycleNumber ?? 0;
 
+  // 나이·날짜 이동으로 주기가 바뀌면 하단 탭도 현재 주기에 자동 동기화
+  useEffect(() => {
+    setViewCycleNum(currentCycleNumber);
+  }, [currentCycleNumber]);
+
   const schedule24 = useMemo(() => {
     if (window.CycleEngine && window.CycleEngine.buildCycle24Schedule) {
-      return window.CycleEngine.buildCycle24Schedule(anchorDate, currentCycleNumber, period);
+      const list = window.CycleEngine.buildCycle24Schedule(anchorDate, viewCycleNum, period);
+      const birthDate = activePerson?.birthDate;
+      return list.map((item) => {
+        const startAge = birthDate
+          ? window.CycleEngine.diffMonthsBetweenDates(birthDate, item.startDate) / 12
+          : item.offsetYears;
+        return {
+          ...item,
+          startAge: Number(startAge.toFixed(1)),
+        };
+      });
     }
     return [];
-  }, [anchorDate, currentCycleNumber, period]);
+  }, [anchorDate, viewCycleNum, period, activePerson?.birthDate]);
 
   // 캔버스에 전달할 최종 기후 상태
   const activeClimate = useMemo(() => {
@@ -2002,11 +2042,11 @@ function App() {
     [anchorDate, cursorDateStr, stepMonths]
   );
 
-  // 24절기 버튼 클릭 -> 현재 60년 주기 안의 해당 절기 시작 날짜로 즉시 이동
+  // 24절기 버튼 클릭 -> 선택한 주기 탭(1주기/2주기)의 해당 절기 시작 나이·날짜로 즉시 이동
   const handleJumpTerm24 = useCallback(
     (termIdx) => {
       if (!window.CycleEngine) return;
-      const targetStep = currentCycleNumber * 24 + termIdx;
+      const targetStep = viewCycleNum * 24 + termIdx;
       const nextStr = window.CycleEngine.addMonthsToDateStr(anchorDate, targetStep * stepMonths);
       const ny = Number(nextStr.slice(0, 4));
       if (ny < 1800 || ny > 2200) return;
@@ -2014,7 +2054,7 @@ function App() {
       setIsAutoTravel(false);
       setClimateOverride('auto');
     },
-    [anchorDate, currentCycleNumber, stepMonths]
+    [anchorDate, viewCycleNum, stepMonths]
   );
 
   // 나이(대운 등) 점프
@@ -2166,7 +2206,7 @@ function App() {
                     (TERM24_SEASON_STYLE[ageState.cycleSeason] || TERM24_SEASON_STYLE.spring).badge
                   }`}>
                     {ageState.cycleTerm24
-                      ? `${ageState.cycleTerm24.name}(${ageState.cycleTerm24.idx + 1}/24) · ${ageState.cyclePhase}`
+                      ? `${getCycleLabel(currentCycleNumber)} · ${ageState.cycleTerm24.name}(${ageState.cycleTerm24.idx + 1}/24) · ${ageState.cyclePhase}`
                       : `${ageState.period || 60}년 순환: ${ageState.cyclePhase}`}
                   </span>
                 </div>
@@ -2382,35 +2422,84 @@ function App() {
               </div>
             </div>
 
-            {/* 60년 24절기 바 (2줄 × 12칸, 한 칸당 2.5년) */}
+            {/* 60년 24절기 바: 1주기 / 2주기 탭 전환 (2줄 × 12칸, 한 칸당 2.5년) */}
             {schedule24.length > 0 && (
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-[10px] text-slate-400 px-0.5">
-                  <span>
-                    60년 24절기 순환 (한 칸 = <b className="text-slate-200">{stepYears}년</b> / 30개월 ·{' '}
-                    <b className="text-emerald-300">{currentCycleNumber === 0 ? '기준 주기' : currentCycleNumber > 0 ? `+${currentCycleNumber}주기` : `${currentCycleNumber}주기`}</b>)
-                  </span>
-                  <span className="hidden sm:inline">
-                    {schedule24[0]?.startDate} ~ {schedule24[23]?.endDate}
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+                  {/* 주기 선택 탭 (① 방식: 탭 버튼으로 24칸 교체) */}
+                  <div className="flex items-center gap-1">
+                    {(anchorAge > 0.5 || currentCycleNumber < 0 || viewCycleNum < 0) && (
+                      <button
+                        type="button"
+                        onClick={() => setViewCycleNum(-1)}
+                        className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
+                          viewCycleNum === -1
+                            ? 'bg-slate-200 text-slate-950 border-white'
+                            : 'bg-slate-900/80 text-slate-300 border-white/15 hover:bg-slate-800'
+                        }`}
+                      >
+                        이전 주기
+                        {currentCycleNumber === -1 && (
+                          <span className="ml-1 inline-block w-1.5 h-1.5 rounded-full bg-emerald-400 align-middle" />
+                        )}
+                      </button>
+                    )}
+                    {[
+                      { num: 0, label: '1주기 (0~60년)' },
+                      { num: 1, label: '2주기 (60~120년)' },
+                    ].map((tab) => {
+                      const isTabActive = viewCycleNum === tab.num;
+                      const isCurrentHere = currentCycleNumber === tab.num;
+                      return (
+                        <button
+                          key={tab.num}
+                          type="button"
+                          onClick={() => setViewCycleNum(tab.num)}
+                          className={`px-2.5 py-0.5 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
+                            isTabActive
+                              ? 'bg-emerald-400 text-slate-950 border-emerald-200 shadow-sm'
+                              : 'bg-slate-900/80 text-slate-300 border-white/15 hover:bg-slate-800'
+                          }`}
+                        >
+                          {tab.label}
+                          {isCurrentHere && (
+                            <span
+                              className={`ml-1 inline-block w-1.5 h-1.5 rounded-full align-middle ${
+                                isTabActive ? 'bg-slate-950' : 'bg-emerald-400'
+                              }`}
+                              title="현재 나이가 속한 주기"
+                            />
+                          )}
+                        </button>
+                      );
+                    })}
+                    <span className="text-[10px] text-slate-400 ml-1 hidden md:inline">
+                      한 칸 = <b className="text-slate-200">{stepYears}년</b> · 절기 클릭 시 해당 나이로 이동
+                    </span>
+                  </div>
+
+                  <span className="text-[10px] text-slate-400 tabular-nums hidden sm:inline">
+                    {getCycleLabel(viewCycleNum)}: {schedule24[0]?.startDate} ({formatCompactAge(schedule24[0]?.startAge)}) ~ {schedule24[23]?.endDate}
                   </span>
                 </div>
+
                 <div className="grid grid-cols-6 sm:grid-cols-12 gap-1">
                   {schedule24.map((t) => {
-                    const isActive = ageState?.cycleTerm24?.idx === t.idx;
+                    const isActive = ageState?.cycleTerm24?.idx === t.idx && currentCycleNumber === viewCycleNum;
                     const st = TERM24_SEASON_STYLE[t.season] || TERM24_SEASON_STYLE.spring;
                     return (
                       <button
-                        key={t.idx}
+                        key={`${viewCycleNum}-${t.idx}`}
                         type="button"
                         onClick={() => handleJumpTerm24(t.idx)}
-                        title={`${t.name}(${t.hanja}) · ${t.startDate} ~ ${t.endDate} (기준 +${t.offsetYears}년 · ${t.idx + 1}/24)`}
+                        title={`${getCycleLabel(viewCycleNum)} · ${t.name}(${t.hanja}) · ${formatCompactAge(t.startAge)} · ${t.startDate} ~ ${t.endDate} (기준 ${t.offsetYears >= 0 ? '+' : ''}${t.offsetYears}년)`}
                         className={`py-1 px-0.5 rounded-lg border leading-tight transition cursor-pointer ${
                           isActive ? st.active : st.idle
                         }`}
                       >
                         <div className="text-[10px] font-black">{t.name}</div>
-                        <div className={`text-[9px] tabular-nums ${isActive ? 'text-slate-900 font-bold' : 'opacity-75'}`}>
-                          {t.startYM}
+                        <div className={`text-[9px] tabular-nums ${isActive ? 'text-slate-900 font-bold' : 'opacity-80'}`}>
+                          {formatCompactAge(t.startAge)}
                         </div>
                       </button>
                     );
