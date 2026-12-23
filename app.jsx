@@ -1,5 +1,5 @@
 /* ============================================================================
- * 운명 파노라마 v1.7 — 모바일 가로·세로 스크롤 보정 & 24절기 커스텀 배경 시뮬레이터
+ * 운명 파노라마 v1.8 — 모바일 전용 배경(mobile_01~24) 자동 분기 & 24절기 커스텀 배경 시뮬레이터
  * - 1차 만세력 엔진: 태양 황경(Meeus 근사) 기반 12절기 입절, 진태양시(-30분), 야자시,
  *   4주 8자, 십신, 오행 분포, 10년 대운(순행/역행), 세운, 월운, 지지 충 판별
  * - 인물 DB: localStorage 저장/불러오기/수정/삭제 + JSON 내보내기/가져오기
@@ -658,9 +658,11 @@ const SEASON_PALETTES = {
   },
 };
 
-// 24절기 커스텀 배경 이미지 자동 탐지 (./backgrounds/01.png -> .jpg -> .webp 순)
+// 24절기 커스텀 배경 이미지 자동 탐지
+// - 세로(모바일) 화면: ./backgrounds/mobile_01.(png|jpg|jpeg|webp) 우선 탐색 -> 없으면 ./backgrounds/01.* 폴백
+// - 가로(PC/태블릿 가로) 화면: ./backgrounds/01.(png|jpg|jpeg|webp) 탐색
 const TERM_BG_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp'];
-const termBgResolveCache = new Map(); // termIdx -> Promise<string | null>
+const termBgResolveCache = new Map(); // `${mode}_${termIdx}` -> Promise<string | null>
 
 function probeImageUrl(url) {
   return new Promise((resolve) => {
@@ -671,27 +673,31 @@ function probeImageUrl(url) {
   });
 }
 
-function resolveTermBackgroundUrl(termIdx) {
+function resolveTermBackgroundUrl(termIdx, preferMobile = false) {
   if (!Number.isInteger(termIdx) || termIdx < 0 || termIdx > 23) {
     return Promise.resolve(null);
   }
-  if (termBgResolveCache.has(termIdx)) {
-    return termBgResolveCache.get(termIdx);
+  const cacheKey = `${preferMobile ? 'm' : 'd'}_${termIdx}`;
+  if (termBgResolveCache.has(cacheKey)) {
+    return termBgResolveCache.get(cacheKey);
   }
   const numStr = String(termIdx + 1).padStart(2, '0');
+  const prefixes = preferMobile ? [`mobile_${numStr}`, numStr] : [numStr];
   const promise = (async () => {
-    for (const ext of TERM_BG_EXTENSIONS) {
-      const url = `./backgrounds/${numStr}.${ext}`;
-      const ok = await probeImageUrl(url);
-      if (ok) return url;
+    for (const prefix of prefixes) {
+      for (const ext of TERM_BG_EXTENSIONS) {
+        const url = `./backgrounds/${prefix}.${ext}`;
+        const ok = await probeImageUrl(url);
+        if (ok) return url;
+      }
     }
     return null;
   })();
-  termBgResolveCache.set(termIdx, promise);
+  termBgResolveCache.set(cacheKey, promise);
   return promise;
 }
 
-function useTermBackgroundUrl(termIdx, enabled) {
+function useTermBackgroundUrl(termIdx, enabled, preferMobile = false) {
   const [bgUrl, setBgUrl] = useState(null);
 
   useEffect(() => {
@@ -700,13 +706,13 @@ function useTermBackgroundUrl(termIdx, enabled) {
       return;
     }
     let cancelled = false;
-    resolveTermBackgroundUrl(termIdx).then((url) => {
+    resolveTermBackgroundUrl(termIdx, preferMobile).then((url) => {
       if (!cancelled) setBgUrl(url);
     });
     return () => {
       cancelled = true;
     };
-  }, [termIdx, enabled]);
+  }, [termIdx, enabled, preferMobile]);
 
   return bgUrl;
 }
@@ -778,6 +784,7 @@ function useDeviceProfile() {
         (navigator && navigator.maxTouchPoints > 0));
     return {
       isMobile: w < 768,
+      isPortrait: h > w,
       isTouch: Boolean(isTouch),
       isCompactHeight: h < 740,
     };
@@ -2037,7 +2044,7 @@ function App() {
   const scrubResidualDaysRef = useRef(0);
 
   // 디바이스 자동 인식 & 모바일 전용 UI 상태
-  const { isMobile, isTouch, isCompactHeight } = useDeviceProfile();
+  const { isMobile, isPortrait, isTouch, isCompactHeight } = useDeviceProfile();
   const [mobileHudOpen, setMobileHudOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const activeTermBtnRef = useRef(null);
@@ -2181,7 +2188,7 @@ function App() {
   }, [climateOverride, ageState]);
 
   const activeTermIdx = ageState?.cycleTerm24?.idx ?? null;
-  const activeBgUrl = useTermBackgroundUrl(activeTermIdx, useTermBg && climateOverride === 'auto');
+  const activeBgUrl = useTermBackgroundUrl(activeTermIdx, useTermBg && climateOverride === 'auto', isPortrait);
   const hasCustomBg = Boolean(activeBgUrl);
 
   useAmbientSound(soundOn, activeClimate.wind);
@@ -2552,7 +2559,7 @@ function App() {
                   title={
                     hasCustomBg
                       ? `현재 적용 중: ${activeBgUrl}`
-                      : 'backgrounds/01~24.(png|jpg|webp) 파일을 넣으면 절기별 배경이 자동 적용됩니다'
+                      : 'backgrounds/01~24(PC) 또는 mobile_01~24(모바일 세로) 파일을 넣으면 자동 적용됩니다'
                   }
                   className={`px-3 py-2 rounded-xl border text-xs font-bold backdrop-blur-md transition ${
                     useTermBg && hasCustomBg
