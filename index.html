@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" href="data:," />
-  <title>운명 파노라마 v1.4 — 1주기·2주기 24절기(2.5년/칸) 시뮬레이터</title>
+  <title>운명 파노라마 v1.2 — 사주 8자 & 자연순환 엔진</title>
 
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
@@ -78,20 +78,15 @@
       margin-top: -6px;
       box-shadow: 0 0 12px rgba(56, 189, 248, 0.8);
     }
-    /* date input 달력 아이콘 밝게 */
-    input[type="date"]::-webkit-calendar-picker-indicator {
-      filter: invert(0.85);
-      cursor: pointer;
-    }
   </style>
 </head>
 <body>
   <div id="root"></div>
 
-  <!-- 2차: 자연순환 기산점(t₀) & 60년 24절기 엔진 (연구·수정용, import/export 금지) -->
-  <script src="./cycleEngine.js?v=4"></script>
+  <!-- 2차: 자연순환 기산점(t₀) & 계절·기후 로직 (연구·수정용, import/export 금지) -->
+  <script src="./cycleEngine.js?v=2"></script>
 
   <!-- 1차: 만세력(8자) + 인물 DB + 파노라마 화면 UI (app.jsx) -->
-  <script type="text/babel" data-presets="react" src="./app.jsx?v=5"></script>
+  <script type="text/babel" data-presets="react" src="./app.jsx?v=4"></script>
 </body>
 </html>
