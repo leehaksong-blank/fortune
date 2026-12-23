@@ -1,5 +1,5 @@
 /* ============================================================================
- * 운명 파노라마 v1.5 — 24절기별 커스텀 배경(backgrounds/01~24) 크로스페이드 + 날씨 오버레이
+ * 운명 파노라마 v1.6 — PC·모바일 디바이스 자동 인식 & 24절기 커스텀 배경 시뮬레이터
  * - 1차 만세력 엔진: 태양 황경(Meeus 근사) 기반 12절기 입절, 진태양시(-30분), 야자시,
  *   4주 8자, 십신, 오행 분포, 10년 대운(순행/역행), 세운, 월운, 지지 충 판별
  * - 인물 DB: localStorage 저장/불러오기/수정/삭제 + JSON 내보내기/가져오기
@@ -766,7 +766,39 @@ function TermBackgroundLayer({ bgUrl }) {
   );
 }
 
-function PanoramaCanvas({ climate, age, termIdx = null, hasCustomBg = false, onScrubAge }) {
+// 디바이스 자동 인식 훅 (화면 너비 + 터치 포인터 감지)
+function useDeviceProfile() {
+  const getProfile = () => {
+    const w = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const h = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const isTouch =
+      typeof window !== 'undefined' &&
+      ((window.matchMedia && window.matchMedia('(pointer: coarse)').matches) ||
+        'ontouchstart' in window ||
+        (navigator && navigator.maxTouchPoints > 0));
+    return {
+      isMobile: w < 768,
+      isTouch: Boolean(isTouch),
+      isCompactHeight: h < 740,
+    };
+  };
+
+  const [profile, setProfile] = useState(getProfile);
+
+  useEffect(() => {
+    const onResize = () => setProfile(getProfile());
+    window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
+    };
+  }, []);
+
+  return profile;
+}
+
+function PanoramaCanvas({ climate, age, termIdx = null, hasCustomBg = false, enableDrag = true, onScrubAge }) {
   const canvasRef = useRef(null);
   const stateRef = useRef({
     target: climate,
@@ -1235,13 +1267,14 @@ function PanoramaCanvas({ climate, age, termIdx = null, hasCustomBg = false, onS
     };
   }, []);
 
-  // 캔버스 드래그로 나이(파노라마) 스크롤
+  // 캔버스 드래그로 나이(파노라마) 스크롤 (PC 마우스 전용, 모바일 터치 오작동 방지)
   const handlePointerDown = (e) => {
+    if (!enableDrag) return;
     stateRef.current.isDragging = true;
     stateRef.current.lastX = e.clientX;
   };
   const handlePointerMove = (e) => {
-    if (!stateRef.current.isDragging) return;
+    if (!enableDrag || !stateRef.current.isDragging) return;
     const dx = e.clientX - stateRef.current.lastX;
     stateRef.current.lastX = e.clientX;
     onScrubAge(-dx * 0.06);
@@ -1257,7 +1290,9 @@ function PanoramaCanvas({ climate, age, termIdx = null, hasCustomBg = false, onS
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerLeave={handlePointerUp}
-      className="fixed inset-0 z-10 w-full h-full cursor-grab active:cursor-grabbing"
+      className={`fixed inset-0 z-10 w-full h-full ${
+        enableDrag ? 'cursor-grab active:cursor-grabbing touch-none' : 'pointer-events-none'
+      }`}
     />
   );
 }
@@ -2001,6 +2036,12 @@ function App() {
   const [viewCycleNum, setViewCycleNum] = useState(0); // 하단 24절기 탭 (-1=이전 주기, 0=1주기, 1=2주기)
   const scrubResidualDaysRef = useRef(0);
 
+  // 디바이스 자동 인식 & 모바일 전용 UI 상태
+  const { isMobile, isTouch, isCompactHeight } = useDeviceProfile();
+  const [mobileHudOpen, setMobileHudOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const activeTermBtnRef = useRef(null);
+
   // 모달 상태
   const [showFormModal, setShowFormModal] = useState(false);
   const [editingPerson, setEditingPerson] = useState(null);
@@ -2145,6 +2186,17 @@ function App() {
 
   useAmbientSound(soundOn, activeClimate.wind);
 
+  // 모바일 가로 24절기 바: 선택된 절기가 바뀔 때 중앙으로 부드럽게 자동 스크롤
+  useEffect(() => {
+    if (isMobile && activeTermBtnRef.current && activeTermBtnRef.current.scrollIntoView) {
+      activeTermBtnRef.current.scrollIntoView({
+        behavior: 'smooth',
+        inline: 'center',
+        block: 'nearest',
+      });
+    }
+  }, [isMobile, activeTermIdx, viewCycleNum]);
+
   const handleScrubAge = useCallback((delta) => {
     setIsAutoTravel(false);
     scrubResidualDaysRef.current += delta * 365.2425;
@@ -2262,7 +2314,7 @@ function App() {
   };
 
   return (
-    <div className="relative w-screen h-screen overflow-hidden select-none">
+    <div className="relative w-screen h-[100dvh] overflow-hidden select-none">
       {/* 24절기별 커스텀 배경 이미지 (backgrounds/01~24.png|jpg|webp 크로스페이드) */}
       <TermBackgroundLayer bgUrl={activeBgUrl} />
 
@@ -2272,6 +2324,7 @@ function App() {
         age={age}
         termIdx={activeTermIdx}
         hasCustomBg={hasCustomBg}
+        enableDrag={!(isMobile && isTouch)}
         onScrubAge={handleScrubAge}
       />
 
@@ -2285,253 +2338,523 @@ function App() {
         </button>
       )}
 
-      {/* HUD 레이어 */}
+      {/* HUD 레이어 (PC 와이드 / 모바일 터치 자동 전환) */}
       {!cinemaMode && (
-        <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-3 sm:p-5">
-          {/* 상단 바: 인물 원국 + 컨트롤 */}
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            {/* 좌측: 현재 인물 & 4주 8자 */}
-            <div className="pointer-events-auto flex flex-wrap items-center gap-3 px-4 py-2.5 rounded-2xl bg-slate-950/60 border border-white/15 backdrop-blur-md shadow-xl">
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="text-sm font-black text-white">{activePerson?.name}</span>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/25 text-sky-200 font-bold">
-                    {activePerson?.gender === 'M' ? '남' : '여'}
-                  </span>
-                </div>
-                <div className="text-[11px] text-slate-300 mt-0.5">
-                  {activePerson?.birthDate} {activePerson?.unknownTime ? '시간미상' : activePerson?.birthTime}
+        <div
+          className={`pointer-events-none fixed inset-0 z-20 flex flex-col justify-between ${
+            isMobile ? 'p-2.5 gap-2' : 'p-3 sm:p-5 gap-2'
+          }`}
+          style={
+            isMobile
+              ? {
+                  paddingTop: 'max(0.625rem, env(safe-area-inset-top))',
+                  paddingBottom: 'max(0.625rem, env(safe-area-inset-bottom))',
+                }
+              : undefined
+          }
+        >
+          {/* ================= 상단 바 ================= */}
+          {isMobile ? (
+            <div className="pointer-events-auto relative space-y-2">
+              <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-slate-950/65 border border-white/15 backdrop-blur-md shadow-xl">
+                <button
+                  type="button"
+                  onClick={() => setShowDetailModal(true)}
+                  className="flex items-center gap-2 text-left min-w-0"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-black text-white truncate max-w-[110px]">
+                        {activePerson?.name}
+                      </span>
+                      <span className="text-[9px] px-1 py-0.5 rounded bg-sky-500/25 text-sky-200 font-bold shrink-0">
+                        {activePerson?.gender === 'M' ? '남' : '여'}
+                      </span>
+                    </div>
+                    {saju && (
+                      <div className="text-[10px] text-sky-200/90 font-semibold truncate">
+                        {saju.pillars.year.stemChar}{saju.pillars.year.branchChar} ·{' '}
+                        {saju.pillars.month.stemChar}{saju.pillars.month.branchChar} ·{' '}
+                        <span className="text-amber-300">
+                          {saju.pillars.day.stemChar}{saju.pillars.day.branchChar}
+                        </span>
+                        {saju.pillars.hour ? ` · ${saju.pillars.hour.stemChar}${saju.pillars.hour.branchChar}` : ''}
+                      </div>
+                    )}
+                  </div>
+                </button>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setUseTermBg((v) => !v)}
+                    className={`px-2 py-1.5 rounded-xl border text-[11px] font-bold transition ${
+                      useTermBg && hasCustomBg
+                        ? 'bg-amber-500/25 border-amber-400/70 text-amber-100'
+                        : 'bg-slate-900/80 border-white/15 text-slate-200'
+                    }`}
+                    title="절기 배경 전환"
+                  >
+                    🖼️
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCinemaMode(true)}
+                    className="px-2 py-1.5 rounded-xl bg-slate-900/80 border border-white/15 text-slate-200 text-[11px] font-bold"
+                    title="풍경만 보기"
+                  >
+                    👁️
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMobileMenuOpen((v) => !v)}
+                    className={`px-2.5 py-1.5 rounded-xl border text-xs font-bold transition ${
+                      mobileMenuOpen
+                        ? 'bg-sky-500 text-slate-950 border-sky-300'
+                        : 'bg-slate-900/80 border-white/20 text-white'
+                    }`}
+                  >
+                    {mobileMenuOpen ? '✕' : '☰ 메뉴'}
+                  </button>
                 </div>
               </div>
 
-              {saju && (
-                <div className="flex items-center gap-1.5">
-                  <PillarMiniCard label="시" pillar={saju.pillars.hour} />
-                  <PillarMiniCard label="일" pillar={saju.pillars.day} />
-                  <PillarMiniCard label="월" pillar={saju.pillars.month} />
-                  <PillarMiniCard label="년" pillar={saju.pillars.year} />
+              {/* 모바일 펼침 메뉴 (기능 버튼 + 기후 프리셋) */}
+              {mobileMenuOpen && (
+                <div className="p-3 rounded-2xl bg-slate-950/90 border border-white/15 backdrop-blur-lg shadow-2xl space-y-2.5">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      onClick={() => {
+                        setEditingPerson(null);
+                        setShowFormModal(true);
+                        setMobileMenuOpen(false);
+                      }}
+                      className="px-3 py-2 rounded-xl bg-sky-500 text-slate-950 text-xs font-bold"
+                    >
+                      ➕ 새 사람 입력
+                    </button>
+                    <button
+                      onClick={() => {
+                        setShowLoadModal(true);
+                        setMobileMenuOpen(false);
+                      }}
+                      className="px-3 py-2 rounded-xl bg-slate-800 border border-white/15 text-white text-xs font-bold"
+                    >
+                      📂 불러오기 ({people.length})
+                    </button>
+                    <button
+                      onClick={() => {
+                        setShowDetailModal(true);
+                        setMobileMenuOpen(false);
+                      }}
+                      className="px-3 py-2 rounded-xl bg-slate-800 border border-white/15 text-white text-xs font-bold"
+                    >
+                      📊 명식 상세
+                    </button>
+                    <button
+                      onClick={() => setSoundOn((v) => !v)}
+                      className={`px-3 py-2 rounded-xl border text-xs font-bold ${
+                        soundOn
+                          ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100'
+                          : 'bg-slate-800 border-white/15 text-slate-200'
+                      }`}
+                    >
+                      {soundOn ? '🔊 자연음 ON' : '🔇 자연음'}
+                    </button>
+                  </div>
+
+                  <div className="pt-2 border-t border-white/10">
+                    <div className="text-[10px] text-slate-400 font-bold mb-1.5">체감 기후 바로보기</div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {Object.entries(CLIMATE_PRESETS).map(([key, item]) => (
+                        <button
+                          key={key}
+                          onClick={() => {
+                            setClimateOverride(key);
+                            setMobileMenuOpen(false);
+                          }}
+                          className={`px-2 py-1.5 rounded-lg text-[10px] font-bold transition ${
+                            climateOverride === key
+                              ? 'bg-sky-500 text-slate-950'
+                              : 'bg-slate-900 text-slate-200 border border-white/10'
+                          }`}
+                        >
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
-
-            {/* 우측: 주요 기능 버튼 */}
-            <div className="pointer-events-auto flex flex-wrap items-center gap-2">
-              <button
-                onClick={() => {
-                  setEditingPerson(null);
-                  setShowFormModal(true);
-                }}
-                className="px-3.5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold shadow-lg transition"
-              >
-                ➕ 새 사람 입력
-              </button>
-              <button
-                onClick={() => setShowLoadModal(true)}
-                className="px-3.5 py-2 rounded-xl bg-slate-950/65 hover:bg-slate-900/90 border border-white/20 text-white text-xs font-bold backdrop-blur-md"
-              >
-                📂 불러오기 ({people.length})
-              </button>
-              <button
-                onClick={() => setShowDetailModal(true)}
-                className="px-3.5 py-2 rounded-xl bg-slate-950/65 hover:bg-slate-900/90 border border-white/20 text-white text-xs font-bold backdrop-blur-md"
-              >
-                📊 명식 상세
-              </button>
-              <button
-                onClick={() => setSoundOn((v) => !v)}
-                className={`px-3 py-2 rounded-xl border text-xs font-bold backdrop-blur-md transition ${
-                  soundOn
-                    ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100'
-                    : 'bg-slate-950/65 border-white/20 text-slate-200 hover:bg-slate-900/90'
-                }`}
-              >
-                {soundOn ? '🔊 자연음 ON' : '🔇 자연음'}
-              </button>
-              <button
-                onClick={() => setUseTermBg((v) => !v)}
-                title={
-                  hasCustomBg
-                    ? `현재 적용 중: ${activeBgUrl}`
-                    : 'backgrounds/01~24.(png|jpg|webp) 파일을 넣으면 절기별 배경이 자동 적용됩니다'
-                }
-                className={`px-3 py-2 rounded-xl border text-xs font-bold backdrop-blur-md transition ${
-                  useTermBg && hasCustomBg
-                    ? 'bg-amber-500/25 border-amber-400/70 text-amber-100'
-                    : useTermBg
-                    ? 'bg-slate-950/65 border-white/20 text-slate-200 hover:bg-slate-900/90'
-                    : 'bg-slate-950/65 border-white/15 text-slate-400 hover:bg-slate-900/90'
-                }`}
-              >
-                {useTermBg ? (hasCustomBg ? '🖼️ 절기배경 ON' : '🖼️ 절기배경') : '🖼️ 기본풍경'}
-              </button>
-              <button
-                onClick={() => setCinemaMode(true)}
-                className="px-3 py-2 rounded-xl bg-slate-950/65 hover:bg-slate-900/90 border border-white/20 text-slate-200 text-xs font-bold backdrop-blur-md"
-              >
-                👁️ 풍경만
-              </button>
-            </div>
-          </div>
-
-          {/* 중단 좌측: 현재 분위기 & 체감 기후 HUD */}
-          <div className="flex flex-wrap items-end justify-between gap-3 my-auto">
-            {ageState && (
-              <div className="pointer-events-auto max-w-md p-4 rounded-2xl bg-slate-950/55 border border-white/15 backdrop-blur-md shadow-xl">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="flex items-baseline gap-1.5">
-                    <span className="font-black text-sky-300 text-sm">{cursorDateStr}</span>
-                    <span className="text-[11px] text-slate-300">
-                      {ageState.age >= 0 ? `만 ${ageState.age}세` : `출생 전 ${Math.abs(ageState.age)}년`}
+          ) : (
+            /* PC 상단 바: 인물 원국 + 컨트롤 */
+            <div className="flex flex-wrap items-start justify-between gap-3 shrink-0">
+              {/* 좌측: 현재 인물 & 4주 8자 */}
+              <div className="pointer-events-auto flex flex-wrap items-center gap-3 px-4 py-2.5 rounded-2xl bg-slate-950/60 border border-white/15 backdrop-blur-md shadow-xl">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-black text-white">{activePerson?.name}</span>
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/25 text-sky-200 font-bold">
+                      {activePerson?.gender === 'M' ? '남' : '여'}
                     </span>
                   </div>
-                  <span className={`px-2 py-0.5 rounded-full border text-[11px] font-bold ${
+                  <div className="text-[11px] text-slate-300 mt-0.5">
+                    {activePerson?.birthDate} {activePerson?.unknownTime ? '시간미상' : activePerson?.birthTime}
+                  </div>
+                </div>
+
+                {saju && (
+                  <div className="flex items-center gap-1.5">
+                    <PillarMiniCard label="시" pillar={saju.pillars.hour} />
+                    <PillarMiniCard label="일" pillar={saju.pillars.day} />
+                    <PillarMiniCard label="월" pillar={saju.pillars.month} />
+                    <PillarMiniCard label="년" pillar={saju.pillars.year} />
+                  </div>
+                )}
+              </div>
+
+              {/* 우측: 주요 기능 버튼 */}
+              <div className="pointer-events-auto flex flex-wrap items-center gap-2">
+                <button
+                  onClick={() => {
+                    setEditingPerson(null);
+                    setShowFormModal(true);
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold shadow-lg transition"
+                >
+                  ➕ 새 사람 입력
+                </button>
+                <button
+                  onClick={() => setShowLoadModal(true)}
+                  className="px-3.5 py-2 rounded-xl bg-slate-950/65 hover:bg-slate-900/90 border border-white/20 text-white text-xs font-bold backdrop-blur-md"
+                >
+                  📂 불러오기 ({people.length})
+                </button>
+                <button
+                  onClick={() => setShowDetailModal(true)}
+                  className="px-3.5 py-2 rounded-xl bg-slate-950/65 hover:bg-slate-900/90 border border-white/20 text-white text-xs font-bold backdrop-blur-md"
+                >
+                  📊 명식 상세
+                </button>
+                <button
+                  onClick={() => setSoundOn((v) => !v)}
+                  className={`px-3 py-2 rounded-xl border text-xs font-bold backdrop-blur-md transition ${
+                    soundOn
+                      ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100'
+                      : 'bg-slate-950/65 border-white/20 text-slate-200 hover:bg-slate-900/90'
+                  }`}
+                >
+                  {soundOn ? '🔊 자연음 ON' : '🔇 자연음'}
+                </button>
+                <button
+                  onClick={() => setUseTermBg((v) => !v)}
+                  title={
+                    hasCustomBg
+                      ? `현재 적용 중: ${activeBgUrl}`
+                      : 'backgrounds/01~24.(png|jpg|webp) 파일을 넣으면 절기별 배경이 자동 적용됩니다'
+                  }
+                  className={`px-3 py-2 rounded-xl border text-xs font-bold backdrop-blur-md transition ${
+                    useTermBg && hasCustomBg
+                      ? 'bg-amber-500/25 border-amber-400/70 text-amber-100'
+                      : useTermBg
+                      ? 'bg-slate-950/65 border-white/20 text-slate-200 hover:bg-slate-900/90'
+                      : 'bg-slate-950/65 border-white/15 text-slate-400 hover:bg-slate-900/90'
+                  }`}
+                >
+                  {useTermBg ? (hasCustomBg ? '🖼️ 절기배경 ON' : '🖼️ 절기배경') : '🖼️ 기본풍경'}
+                </button>
+                <button
+                  onClick={() => setCinemaMode(true)}
+                  className="px-3 py-2 rounded-xl bg-slate-950/65 hover:bg-slate-900/90 border border-white/20 text-slate-200 text-xs font-bold backdrop-blur-md"
+                >
+                  👁️ 풍경만
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* ================= 중단: 현재 분위기 & 체감 기후 HUD ================= */}
+          {isMobile ? (
+            <div className="flex flex-col justify-end flex-1 min-h-0">
+              {ageState && !mobileHudOpen && (
+                <button
+                  type="button"
+                  onClick={() => setMobileHudOpen(true)}
+                  className="pointer-events-auto self-start flex items-center gap-2 px-3 py-2 rounded-2xl bg-slate-950/65 border border-white/15 backdrop-blur-md shadow-lg text-left"
+                >
+                  <span className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${
                     (TERM24_SEASON_STYLE[ageState.cycleSeason] || TERM24_SEASON_STYLE.spring).badge
                   }`}>
                     {ageState.cycleTerm24
-                      ? `${getCycleLabel(currentCycleNumber)} · ${ageState.cycleTerm24.name}(${ageState.cycleTerm24.idx + 1}/24) · ${ageState.cyclePhase}`
-                      : `${ageState.period || 60}년 순환: ${ageState.cyclePhase}`}
+                      ? `${getCycleLabel(currentCycleNumber)} · ${ageState.cycleTerm24.name}(${ageState.cycleTerm24.idx + 1}/24)`
+                      : ageState.cyclePhase}
                   </span>
-                </div>
+                  <span className="text-[11px] font-bold text-white">
+                    {ageState.age >= 0 ? `만 ${ageState.age}세` : `${ageState.age}년`}
+                  </span>
+                  <span className="text-[10px] text-sky-300 font-bold">상세 ▴</span>
+                </button>
+              )}
 
-                <div className="flex flex-wrap items-center gap-2 mt-2.5 text-xs">
-                  <span className="px-2 py-1 rounded-lg bg-slate-900/80 border border-white/10 text-slate-200">
-                    대운 <b className="text-amber-300">{ageState.daeun.text}</b>
-                  </span>
-                  <span className="px-2 py-1 rounded-lg bg-slate-900/80 border border-white/10 text-slate-200">
-                    세운 <b className="text-emerald-300">{ageState.seun.text}</b>
-                  </span>
-                  <span className="px-2 py-1 rounded-lg bg-slate-900/80 border border-white/10 text-slate-200">
-                    월운 <b className="text-sky-300">{ageState.wolun.text}</b> ({ageState.wolun.termName})
-                  </span>
-                </div>
-
-                {/* 기산점 1차 후보 (이전 1개 · 이후 2개) */}
-                {ageState.startPoint?.candidates?.length > 0 && (
-                  <div className="mt-2.5 pt-2 border-t border-white/10 space-y-1.5">
-                    <div className="flex items-center justify-between text-[10px] text-slate-400">
-                      <span>기산점 후보 (이전 1 · 이후 2)</span>
-                      <span className="text-emerald-300/90">연도 클릭 = 그 해 입춘으로 설정</span>
+              {ageState && mobileHudOpen && (
+                <div className="pointer-events-auto w-full max-h-[46dvh] overflow-y-auto p-3.5 rounded-2xl bg-slate-950/80 border border-white/15 backdrop-blur-md shadow-xl space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-baseline gap-1.5">
+                      <span className="font-black text-sky-300 text-xs">{cursorDateStr}</span>
+                      <span className="text-[11px] text-slate-300">
+                        {ageState.age >= 0 ? `만 ${ageState.age}세` : `출생 전 ${Math.abs(ageState.age)}년`}
+                      </span>
                     </div>
-                    {ageState.startPoint.candidates.map((c) => {
-                      const isSelected = c.index === selectedCandidateIdx;
-                      return (
-                        <div
-                          key={c.key}
-                          className={`flex flex-wrap items-center gap-1.5 px-2 py-1.5 rounded-lg border text-[11px] transition ${
-                            isSelected
-                              ? 'bg-sky-500/20 border-sky-400/60'
-                              : 'bg-slate-900/65 border-white/10 hover:border-white/25'
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedCandidateIdx(c.index);
-                              setAnchorDateOverride(null);
-                              setClimateOverride('auto');
-                            }}
-                            title="날짜는 유지한 채 이 후보 기준으로 비교"
-                            className={`px-1.5 py-0.5 rounded font-black text-[11px] transition ${
-                              isSelected
-                                ? 'bg-sky-400 text-slate-950'
-                                : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+                    <button
+                      type="button"
+                      onClick={() => setMobileHudOpen(false)}
+                      className="px-2 py-0.5 rounded-lg bg-slate-800 text-[10px] font-bold text-slate-200"
+                    >
+                      접기 ▾
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${
+                      (TERM24_SEASON_STYLE[ageState.cycleSeason] || TERM24_SEASON_STYLE.spring).badge
+                    }`}>
+                      {ageState.cycleTerm24
+                        ? `${getCycleLabel(currentCycleNumber)} · ${ageState.cycleTerm24.name}(${ageState.cycleTerm24.idx + 1}/24) · ${ageState.cyclePhase}`
+                        : ageState.cyclePhase}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-lg bg-slate-900/80 border border-white/10 text-slate-200">
+                      대운 <b className="text-amber-300">{ageState.daeun.text}</b>
+                    </span>
+                    <span className="px-2 py-0.5 rounded-lg bg-slate-900/80 border border-white/10 text-slate-200">
+                      세운 <b className="text-emerald-300">{ageState.seun.text}</b>
+                    </span>
+                    <span className="px-2 py-0.5 rounded-lg bg-slate-900/80 border border-white/10 text-slate-200">
+                      월운 <b className="text-sky-300">{ageState.wolun.text}</b>
+                    </span>
+                  </div>
+
+                  {/* 기산점 후보 */}
+                  {ageState.startPoint?.candidates?.length > 0 && (
+                    <div className="pt-2 border-t border-white/10 space-y-1.5">
+                      <div className="text-[10px] text-slate-400">기산점 후보 (연도 탭 = 기준 입춘 설정)</div>
+                      {ageState.startPoint.candidates.map((c) => {
+                        const isSelected = c.index === selectedCandidateIdx;
+                        return (
+                          <div
+                            key={c.key}
+                            className={`flex flex-wrap items-center gap-1 px-2 py-1 rounded-lg border text-[10px] ${
+                              isSelected ? 'bg-sky-500/20 border-sky-400/60' : 'bg-slate-900/65 border-white/10'
                             }`}
                           >
-                            {c.index === 0 ? '①' : '②'} {c.text}
-                          </button>
-
-                          {c.years.before.map((y) => {
-                            const isAnchor = anchorDate.startsWith(String(y.year) + '-');
-                            return (
-                              <button
-                                key={y.year}
-                                type="button"
-                                onClick={() => handleSelectAnchorYear(c.index, y.year)}
-                                title={`${y.year}년 입춘(${getIpchunDateKST(y.year)})을 기준 시간점으로 설정`}
-                                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold transition cursor-pointer ${
-                                  isAnchor
-                                    ? 'bg-emerald-400 text-slate-950 ring-1 ring-emerald-200'
-                                    : 'bg-slate-800/80 text-slate-300 hover:bg-slate-700'
-                                }`}
-                              >
-                                {y.year}({y.ageDiff})
-                              </button>
-                            );
-                          })}
-
-                          <span className="text-slate-600 text-[10px]">|</span>
-
-                          {c.years.after.map((y) => {
-                            const isAnchor = anchorDate.startsWith(String(y.year) + '-');
-                            return (
-                              <button
-                                key={y.year}
-                                type="button"
-                                onClick={() => handleSelectAnchorYear(c.index, y.year)}
-                                title={`${y.year}년 입춘(${getIpchunDateKST(y.year)})을 기준 시간점으로 설정`}
-                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold transition cursor-pointer ${
-                                  isAnchor
-                                    ? 'bg-emerald-400 text-slate-950 ring-1 ring-emerald-200'
-                                    : 'bg-sky-500/25 text-sky-100 hover:bg-sky-400 hover:text-slate-950'
-                                }`}
-                              >
-                                {y.year}({y.ageDiff}세)
-                              </button>
-                            );
-                          })}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-3 text-xs text-slate-200">
-                  <span>🌡️ 체감 <b>{activeClimate.temp}°C</b></span>
-                  <span>💨 풍속 <b>{Math.round(activeClimate.wind)} km/h</b></span>
-                  <span className="text-emerald-200/95 text-[11px]">
-                    입춘 <b>{anchorDate}</b> · 경과 <b>{ageState.cycleTerm24 ? `${ageState.cycleTerm24.offsetYearsFromAnchor >= 0 ? '+' : ''}${ageState.cycleTerm24.offsetYearsFromAnchor}년` : `${ageState.phase60}`}</b>
-                  </span>
-                  {activeClimate.chung && (
-                    <span className="text-rose-300 font-bold">⚡ 지지 충(沖) 변동</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedCandidateIdx(c.index);
+                                setAnchorDateOverride(null);
+                                setClimateOverride('auto');
+                              }}
+                              className={`px-1.5 py-0.5 rounded font-black ${
+                                isSelected ? 'bg-sky-400 text-slate-950' : 'bg-slate-800 text-slate-200'
+                              }`}
+                            >
+                              {c.index === 0 ? '①' : '②'} {c.text}
+                            </button>
+                            {[...c.years.before, ...c.years.after].map((y) => {
+                              const isAnchor = anchorDate.startsWith(String(y.year) + '-');
+                              return (
+                                <button
+                                  key={y.year}
+                                  type="button"
+                                  onClick={() => handleSelectAnchorYear(c.index, y.year)}
+                                  className={`px-1.5 py-0.5 rounded font-bold ${
+                                    isAnchor
+                                      ? 'bg-emerald-400 text-slate-950'
+                                      : 'bg-slate-800 text-sky-100'
+                                  }`}
+                                >
+                                  {y.year}({y.ageDiff >= 0 ? `${y.ageDiff}세` : y.ageDiff})
+                                </button>
+                              );
+                            })}
+                          </div>
+                        );
+                      })}
+                    </div>
                   )}
-                </div>
 
-                <div className="mt-3 pt-2.5 border-t border-white/10">
-                  <div className="text-xs font-bold text-white">{ageState.moodTitle}</div>
-                  <p className="text-[11px] text-slate-300 leading-relaxed mt-1">
-                    {ageState.moodDesc}
-                  </p>
+                  <div className="pt-2 border-t border-white/10">
+                    <div className="text-xs font-bold text-white">{ageState.moodTitle}</div>
+                    <p className="text-[11px] text-slate-300 leading-relaxed mt-1">{ageState.moodDesc}</p>
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
+            </div>
+          ) : (
+            /* PC 중단 좌·우 HUD (노트북 등 낮은 화면에서도 안 잘리게 min-h-0 적용) */
+            <div className="flex flex-wrap items-end justify-between gap-3 my-auto min-h-0">
+              {ageState && (
+                <div
+                  className={`pointer-events-auto max-w-md p-4 rounded-2xl bg-slate-950/55 border border-white/15 backdrop-blur-md shadow-xl ${
+                    isCompactHeight ? 'max-h-[48vh] overflow-y-auto' : ''
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-baseline gap-1.5">
+                      <span className="font-black text-sky-300 text-sm">{cursorDateStr}</span>
+                      <span className="text-[11px] text-slate-300">
+                        {ageState.age >= 0 ? `만 ${ageState.age}세` : `출생 전 ${Math.abs(ageState.age)}년`}
+                      </span>
+                    </div>
+                    <span className={`px-2 py-0.5 rounded-full border text-[11px] font-bold ${
+                      (TERM24_SEASON_STYLE[ageState.cycleSeason] || TERM24_SEASON_STYLE.spring).badge
+                    }`}>
+                      {ageState.cycleTerm24
+                        ? `${getCycleLabel(currentCycleNumber)} · ${ageState.cycleTerm24.name}(${ageState.cycleTerm24.idx + 1}/24) · ${ageState.cyclePhase}`
+                        : `${ageState.period || 60}년 순환: ${ageState.cyclePhase}`}
+                    </span>
+                  </div>
 
-            {/* 중단 우측: 체감 기후 바로보기 프리셋 */}
-            <div className="pointer-events-auto flex flex-col gap-1.5 p-2.5 rounded-2xl bg-slate-950/55 border border-white/15 backdrop-blur-md">
-              <div className="text-[10px] text-slate-300 font-bold px-1">체감 기후 바로보기</div>
-              <div className="flex flex-wrap sm:flex-col gap-1">
-                {Object.entries(CLIMATE_PRESETS).map(([key, item]) => (
-                  <button
-                    key={key}
-                    onClick={() => setClimateOverride(key)}
-                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-left transition ${
-                      climateOverride === key
-                        ? 'bg-sky-500 text-slate-950'
-                        : 'bg-slate-900/70 text-slate-200 hover:bg-slate-800'
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                ))}
+                  <div className="flex flex-wrap items-center gap-2 mt-2.5 text-xs">
+                    <span className="px-2 py-1 rounded-lg bg-slate-900/80 border border-white/10 text-slate-200">
+                      대운 <b className="text-amber-300">{ageState.daeun.text}</b>
+                    </span>
+                    <span className="px-2 py-1 rounded-lg bg-slate-900/80 border border-white/10 text-slate-200">
+                      세운 <b className="text-emerald-300">{ageState.seun.text}</b>
+                    </span>
+                    <span className="px-2 py-1 rounded-lg bg-slate-900/80 border border-white/10 text-slate-200">
+                      월운 <b className="text-sky-300">{ageState.wolun.text}</b> ({ageState.wolun.termName})
+                    </span>
+                  </div>
+
+                  {/* 기산점 1차 후보 (이전 1개 · 이후 2개) */}
+                  {ageState.startPoint?.candidates?.length > 0 && (
+                    <div className="mt-2.5 pt-2 border-t border-white/10 space-y-1.5">
+                      <div className="flex items-center justify-between text-[10px] text-slate-400">
+                        <span>기산점 후보 (이전 1 · 이후 2)</span>
+                        <span className="text-emerald-300/90">연도 클릭 = 그 해 입춘으로 설정</span>
+                      </div>
+                      {ageState.startPoint.candidates.map((c) => {
+                        const isSelected = c.index === selectedCandidateIdx;
+                        return (
+                          <div
+                            key={c.key}
+                            className={`flex flex-wrap items-center gap-1.5 px-2 py-1.5 rounded-lg border text-[11px] transition ${
+                              isSelected
+                                ? 'bg-sky-500/20 border-sky-400/60'
+                                : 'bg-slate-900/65 border-white/10 hover:border-white/25'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedCandidateIdx(c.index);
+                                setAnchorDateOverride(null);
+                                setClimateOverride('auto');
+                              }}
+                              title="날짜는 유지한 채 이 후보 기준으로 비교"
+                              className={`px-1.5 py-0.5 rounded font-black text-[11px] transition ${
+                                isSelected
+                                  ? 'bg-sky-400 text-slate-950'
+                                  : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+                              }`}
+                            >
+                              {c.index === 0 ? '①' : '②'} {c.text}
+                            </button>
+
+                            {c.years.before.map((y) => {
+                              const isAnchor = anchorDate.startsWith(String(y.year) + '-');
+                              return (
+                                <button
+                                  key={y.year}
+                                  type="button"
+                                  onClick={() => handleSelectAnchorYear(c.index, y.year)}
+                                  title={`${y.year}년 입춘(${getIpchunDateKST(y.year)})을 기준 시간점으로 설정`}
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold transition cursor-pointer ${
+                                    isAnchor
+                                      ? 'bg-emerald-400 text-slate-950 ring-1 ring-emerald-200'
+                                      : 'bg-slate-800/80 text-slate-300 hover:bg-slate-700'
+                                  }`}
+                                >
+                                  {y.year}({y.ageDiff})
+                                </button>
+                              );
+                            })}
+
+                            <span className="text-slate-600 text-[10px]">|</span>
+
+                            {c.years.after.map((y) => {
+                              const isAnchor = anchorDate.startsWith(String(y.year) + '-');
+                              return (
+                                <button
+                                  key={y.year}
+                                  type="button"
+                                  onClick={() => handleSelectAnchorYear(c.index, y.year)}
+                                  title={`${y.year}년 입춘(${getIpchunDateKST(y.year)})을 기준 시간점으로 설정`}
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold transition cursor-pointer ${
+                                    isAnchor
+                                      ? 'bg-emerald-400 text-slate-950 ring-1 ring-emerald-200'
+                                      : 'bg-sky-500/25 text-sky-100 hover:bg-sky-400 hover:text-slate-950'
+                                  }`}
+                                >
+                                  {y.year}({y.ageDiff}세)
+                                </button>
+                              );
+                            })}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-3 text-xs text-slate-200">
+                    <span>🌡️ 체감 <b>{activeClimate.temp}°C</b></span>
+                    <span>💨 풍속 <b>{Math.round(activeClimate.wind)} km/h</b></span>
+                    <span className="text-emerald-200/95 text-[11px]">
+                      입춘 <b>{anchorDate}</b> · 경과 <b>{ageState.cycleTerm24 ? `${ageState.cycleTerm24.offsetYearsFromAnchor >= 0 ? '+' : ''}${ageState.cycleTerm24.offsetYearsFromAnchor}년` : `${ageState.phase60}`}</b>
+                    </span>
+                    {activeClimate.chung && (
+                      <span className="text-rose-300 font-bold">⚡ 지지 충(沖) 변동</span>
+                    )}
+                  </div>
+
+                  <div className="mt-3 pt-2.5 border-t border-white/10">
+                    <div className="text-xs font-bold text-white">{ageState.moodTitle}</div>
+                    <p className="text-[11px] text-slate-300 leading-relaxed mt-1">
+                      {ageState.moodDesc}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* 중단 우측: 체감 기후 바로보기 프리셋 */}
+              <div className="pointer-events-auto flex flex-col gap-1.5 p-2.5 rounded-2xl bg-slate-950/55 border border-white/15 backdrop-blur-md">
+                <div className="text-[10px] text-slate-300 font-bold px-1">체감 기후 바로보기</div>
+                <div className="flex flex-wrap sm:flex-col gap-1">
+                  {Object.entries(CLIMATE_PRESETS).map(([key, item]) => (
+                    <button
+                      key={key}
+                      onClick={() => setClimateOverride(key)}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-left transition ${
+                        climateOverride === key
+                          ? 'bg-sky-500 text-slate-950'
+                          : 'bg-slate-900/70 text-slate-200 hover:bg-slate-800'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
-          </div>
+          )}
 
-          {/* 하단 도크: 시간점(입춘) 지정 · ±2.5년 이동 · 60년 24절기 바 */}
-          <div className="pointer-events-auto p-3 rounded-2xl bg-slate-950/70 border border-white/15 backdrop-blur-md shadow-2xl space-y-2">
-            <div className="flex flex-wrap items-center gap-2">
+          {/* ================= 하단 도크: 시간점(입춘) · ±2.5년 이동 · 24절기 바 ================= */}
+          <div className={`pointer-events-auto shrink-0 rounded-2xl bg-slate-950/75 border border-white/15 backdrop-blur-md shadow-2xl ${isMobile ? 'p-2.5 space-y-2' : 'p-3 space-y-2'}`}>
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               <button
                 onClick={() => setIsAutoTravel((v) => !v)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition ${
+                className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition ${
                   isAutoTravel
                     ? 'bg-rose-500 text-white'
                     : 'bg-sky-500 hover:bg-sky-400 text-slate-950'
@@ -2545,70 +2868,97 @@ function App() {
                 <button
                   type="button"
                   onClick={() => handleStep24(-1)}
-                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/15 text-[11px] font-bold text-slate-100 whitespace-nowrap transition"
+                  className="px-2 sm:px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/15 text-[11px] font-bold text-slate-100 whitespace-nowrap transition"
                 >
                   ◀ -{stepYears}년
                 </button>
                 <button
                   type="button"
                   onClick={() => handleStep24(1)}
-                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/15 text-[11px] font-bold text-slate-100 whitespace-nowrap transition"
+                  className="px-2 sm:px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/15 text-[11px] font-bold text-slate-100 whitespace-nowrap transition"
                 >
                   +{stepYears}년 ▶
                 </button>
               </div>
 
-              <span className="text-xs font-bold text-white whitespace-nowrap min-w-[116px]">
+              <span className="text-[11px] sm:text-xs font-bold text-white whitespace-nowrap">
                 {cursorDateStr}
                 <span className="text-[10px] text-slate-400 ml-1">
                   ({age >= 0 ? `${age.toFixed(1)}세` : `${age.toFixed(1)}년`})
                 </span>
               </span>
 
-              <input
-                type="range"
-                min="0"
-                max="100"
-                step="0.5"
-                value={sliderAge}
-                onChange={(e) => handleJumpAge(Number(e.target.value))}
-                className="age-slider flex-1 min-w-[110px]"
-              />
+              {!isMobile && (
+                <input
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="0.5"
+                  value={sliderAge}
+                  onChange={(e) => handleJumpAge(Number(e.target.value))}
+                  className="age-slider flex-1 min-w-[110px]"
+                />
+              )}
 
               {/* 시간점(입춘) 날짜 직접 선택 */}
-              <div className="flex items-center gap-1.5 text-[11px]">
-                <span className="text-emerald-300 font-bold whitespace-nowrap">기준 입춘</span>
+              {!isMobile && (
+                <div className="flex items-center gap-1.5 text-[11px]">
+                  <span className="text-emerald-300 font-bold whitespace-nowrap">기준 입춘</span>
+                  <input
+                    type="date"
+                    min="1850-01-01"
+                    max="2150-12-31"
+                    value={anchorDate}
+                    onChange={(e) => handleSetCustomAnchorDate(e.target.value)}
+                    title="선택한 날짜가 입춘(0번, +0.0년)이 되고 60년이 24절기(2.5년/칸)로 나뉩니다"
+                    className="px-2 py-1 rounded-lg bg-slate-800 border border-emerald-400/40 text-[11px] text-white focus:outline-none focus:border-emerald-300"
+                  />
+                  {anchorDateOverride && anchorDateOverride !== defaultAnchorDate && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAnchorDateOverride(null);
+                        setCursorDateStr(defaultAnchorDate);
+                        setIsAutoTravel(false);
+                      }}
+                      title={`후보 기본 입춘(${defaultAnchorDate})으로 복귀`}
+                      className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/15 text-[10px] text-slate-300 whitespace-nowrap"
+                    >
+                      복귀
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* 모바일 전용 슬라이더 줄 */}
+            {isMobile && (
+              <div className="flex items-center gap-2">
+                <input
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="0.5"
+                  value={sliderAge}
+                  onChange={(e) => handleJumpAge(Number(e.target.value))}
+                  className="age-slider flex-1"
+                />
                 <input
                   type="date"
                   min="1850-01-01"
                   max="2150-12-31"
                   value={anchorDate}
                   onChange={(e) => handleSetCustomAnchorDate(e.target.value)}
-                  title="선택한 날짜가 입춘(0번, +0.0년)이 되고 60년이 24절기(2.5년/칸)로 나뉩니다"
-                  className="px-2 py-1 rounded-lg bg-slate-800 border border-emerald-400/40 text-[11px] text-white focus:outline-none focus:border-emerald-300"
+                  aria-label="기준 입춘 날짜"
+                  className="px-1.5 py-0.5 rounded-lg bg-slate-800 border border-emerald-400/40 text-[10px] text-white"
                 />
-                {anchorDateOverride && anchorDateOverride !== defaultAnchorDate && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAnchorDateOverride(null);
-                      setCursorDateStr(defaultAnchorDate);
-                      setIsAutoTravel(false);
-                    }}
-                    title={`후보 기본 입춘(${defaultAnchorDate})으로 복귀`}
-                    className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/15 text-[10px] text-slate-300 whitespace-nowrap"
-                  >
-                    복귀
-                  </button>
-                )}
               </div>
-            </div>
+            )}
 
-            {/* 60년 24절기 바: 1주기 / 2주기 탭 전환 (2줄 × 12칸, 한 칸당 2.5년) */}
+            {/* 60년 24절기 바: PC는 2줄×12칸 / 모바일은 1줄 가로 스와이프 */}
             {schedule24.length > 0 && (
               <div className="space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-                  {/* 주기 선택 탭 (① 방식: 탭 버튼으로 24칸 교체) */}
                   <div className="flex items-center gap-1">
                     {(anchorAge > 0.5 || currentCycleNumber < 0 || viewCycleNum < 0) && (
                       <button
@@ -2627,8 +2977,8 @@ function App() {
                       </button>
                     )}
                     {[
-                      { num: 0, label: '1주기 (0~60년)' },
-                      { num: 1, label: '2주기 (60~120년)' },
+                      { num: 0, label: isMobile ? '1주기' : '1주기 (0~60년)' },
+                      { num: 1, label: isMobile ? '2주기' : '2주기 (60~120년)' },
                     ].map((tab) => {
                       const isTabActive = viewCycleNum === tab.num;
                       const isCurrentHere = currentCycleNumber === tab.num;
@@ -2663,19 +3013,31 @@ function App() {
                   <span className="text-[10px] text-slate-400 tabular-nums hidden sm:inline">
                     {getCycleLabel(viewCycleNum)}: {schedule24[0]?.startDate} ({formatCompactAge(schedule24[0]?.startAge)}) ~ {schedule24[23]?.endDate}
                   </span>
+                  {isMobile && (
+                    <span className="text-[10px] text-slate-400">← 옆으로 밀어 24절기 이동 →</span>
+                  )}
                 </div>
 
-                <div className="grid grid-cols-6 sm:grid-cols-12 gap-1">
+                <div
+                  className={
+                    isMobile
+                      ? 'flex items-center gap-1.5 overflow-x-auto no-scrollbar snap-x pb-0.5'
+                      : 'grid grid-cols-6 sm:grid-cols-12 gap-1'
+                  }
+                >
                   {schedule24.map((t) => {
                     const isActive = ageState?.cycleTerm24?.idx === t.idx && currentCycleNumber === viewCycleNum;
                     const st = TERM24_SEASON_STYLE[t.season] || TERM24_SEASON_STYLE.spring;
                     return (
                       <button
                         key={`${viewCycleNum}-${t.idx}`}
+                        ref={isActive ? activeTermBtnRef : null}
                         type="button"
                         onClick={() => handleJumpTerm24(t.idx)}
                         title={`${getCycleLabel(viewCycleNum)} · ${t.name}(${t.hanja}) · ${formatCompactAge(t.startAge)} · ${t.startDate} ~ ${t.endDate} (기준 ${t.offsetYears >= 0 ? '+' : ''}${t.offsetYears}년)`}
-                        className={`py-1 px-0.5 rounded-lg border leading-tight transition cursor-pointer ${
+                        className={`${
+                          isMobile ? 'shrink-0 min-w-[54px] py-1.5 px-1.5 snap-center' : 'py-1 px-0.5'
+                        } rounded-lg border leading-tight transition cursor-pointer ${
                           isActive ? st.active : st.idle
                         }`}
                       >
