@@ -1,5 +1,5 @@
 /* ============================================================================
- * 운명 파노라마 v1.8 — 모바일 전용 배경(mobile_01~24) 자동 분기 & 24절기 커스텀 배경 시뮬레이터
+ * 운명 파노라마 v1.9 — 24절기 한글 파일명(01_입춘~24_대한) & 모바일 전용 배경 자동 인식
  * - 1차 만세력 엔진: 태양 황경(Meeus 근사) 기반 12절기 입절, 진태양시(-30분), 야자시,
  *   4주 8자, 십신, 오행 분포, 10년 대운(순행/역행), 세운, 월운, 지지 충 판별
  * - 인물 DB: localStorage 저장/불러오기/수정/삭제 + JSON 내보내기/가져오기
@@ -658,9 +658,15 @@ const SEASON_PALETTES = {
   },
 };
 
-// 24절기 커스텀 배경 이미지 자동 탐지
-// - 세로(모바일) 화면: ./backgrounds/mobile_01.(png|jpg|jpeg|webp) 우선 탐색 -> 없으면 ./backgrounds/01.* 폴백
-// - 가로(PC/태블릿 가로) 화면: ./backgrounds/01.(png|jpg|jpeg|webp) 탐색
+// 24절기 커스텀 배경 이미지 자동 탐지 (01_입춘 ~ 24_대한 한글 파일명 우선 + 숫자 폴백)
+// - 세로(모바일) 화면: mobile_01_입춘 -> mobile_01 -> 01_입춘 -> 01 순으로 탐색
+// - 가로(PC/태블릿 가로) 화면: 01_입춘 -> 01 순으로 탐색
+const TERM_24_NAMES = [
+  '입춘', '우수', '경칩', '춘분', '청명', '곡우',
+  '입하', '소만', '망종', '하지', '소서', '대서',
+  '입추', '처서', '백로', '추분', '한로', '상강',
+  '입동', '소설', '대설', '동지', '소한', '대한',
+];
 const TERM_BG_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp'];
 const termBgResolveCache = new Map(); // `${mode}_${termIdx}` -> Promise<string | null>
 
@@ -682,11 +688,17 @@ function resolveTermBackgroundUrl(termIdx, preferMobile = false) {
     return termBgResolveCache.get(cacheKey);
   }
   const numStr = String(termIdx + 1).padStart(2, '0');
-  const prefixes = preferMobile ? [`mobile_${numStr}`, numStr] : [numStr];
+  const termName = TERM_24_NAMES[termIdx] || '';
+  const named = termName ? `${numStr}_${termName}` : numStr;
+  const prefixes = preferMobile
+    ? [`mobile_${named}`, `mobile_${numStr}`, named, numStr]
+    : [named, numStr];
+
   const promise = (async () => {
     for (const prefix of prefixes) {
+      const encoded = encodeURIComponent(prefix);
       for (const ext of TERM_BG_EXTENSIONS) {
-        const url = `./backgrounds/${prefix}.${ext}`;
+        const url = `./backgrounds/${encoded}.${ext}`;
         const ok = await probeImageUrl(url);
         if (ok) return url;
       }
@@ -2559,7 +2571,7 @@ function App() {
                   title={
                     hasCustomBg
                       ? `현재 적용 중: ${activeBgUrl}`
-                      : 'backgrounds/01~24(PC) 또는 mobile_01~24(모바일 세로) 파일을 넣으면 자동 적용됩니다'
+                      : 'backgrounds/01_입춘~24_대한(PC) 또는 mobile_01_입춘~24_대한(모바일) 파일을 넣으면 자동 적용됩니다'
                   }
                   className={`px-3 py-2 rounded-xl border text-xs font-bold backdrop-blur-md transition ${
                     useTermBg && hasCustomBg
