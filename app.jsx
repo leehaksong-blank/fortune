@@ -591,15 +591,6 @@ const PersonDB = {
 // ============================================================================
 // 3. 시네마틱 2D 파노라마 캔버스 (살아 숨 쉬는 사계절 풍경)
 // ============================================================================
-const CLIMATE_PRESETS = {
-  auto: { label: '🧭 사주 자동', season: null },
-  winter: { label: '❄️ 겨울·춥다', season: 'winter', temp: -11, wind: 22, chung: false },
-  spring: { label: '🌸 봄·따뜻하다', season: 'spring', temp: 17, wind: 9, chung: false },
-  summer: { label: '🔥 여름·덥다', season: 'summer', temp: 34, wind: 7, chung: false },
-  autumn: { label: '🍂 가을·서늘', season: 'autumn', temp: 11, wind: 16, chung: false },
-  storm: { label: '💨 강풍·충(沖)', season: 'autumn', temp: 7, wind: 46, chung: true },
-};
-
 function lerp(a, b, t) {
   return a + (b - a) * t;
 }
@@ -2046,7 +2037,6 @@ function App() {
   const [activeId, setActiveId] = useState(() => PersonDB.loadAll()[0]?.id || '');
   const [cursorDateStr, setCursorDateStr] = useState(() => getTodayDateStr());
   const [anchorDateOverride, setAnchorDateOverride] = useState(null); // 직접 선택한 입춘 시간점(YYYY-MM-DD)
-  const [climateOverride, setClimateOverride] = useState('auto');
   const [isAutoTravel, setIsAutoTravel] = useState(false);
   const [cinemaMode, setCinemaMode] = useState(false);
   const [soundOn, setSoundOn] = useState(false);
@@ -2187,9 +2177,6 @@ function App() {
 
   // 캔버스에 전달할 최종 기후 상태
   const activeClimate = useMemo(() => {
-    if (climateOverride !== 'auto') {
-      return CLIMATE_PRESETS[climateOverride];
-    }
     if (!ageState) return { season: 'spring', temp: 16, wind: 10, chung: false };
     return {
       season: ageState.cycleSeason,
@@ -2197,10 +2184,10 @@ function App() {
       wind: ageState.wind,
       chung: ageState.hasSeunChung,
     };
-  }, [climateOverride, ageState]);
+  }, [ageState]);
 
   const activeTermIdx = ageState?.cycleTerm24?.idx ?? null;
-  const activeBgUrl = useTermBackgroundUrl(activeTermIdx, useTermBg && climateOverride === 'auto', isPortrait);
+  const activeBgUrl = useTermBackgroundUrl(activeTermIdx, useTermBg, isPortrait);
   const hasCustomBg = Boolean(activeBgUrl);
 
   useAmbientSound(soundOn, activeClimate.wind);
@@ -2240,7 +2227,6 @@ function App() {
     setAnchorDateOverride(ipchunStr);
     setCursorDateStr(ipchunStr);
     setIsAutoTravel(false);
-    setClimateOverride('auto');
   }, []);
 
   // 임의의 날짜 선택 -> 바로 그 날짜가 '입춘(0번)'이 되고 즉시 이동
@@ -2249,7 +2235,6 @@ function App() {
     setAnchorDateOverride(dateStr);
     setCursorDateStr(dateStr);
     setIsAutoTravel(false);
-    setClimateOverride('auto');
   }, []);
 
   // 24절기 한 칸 앞/뒤 이동 (±2.5년 = ±30개월)
@@ -2264,7 +2249,6 @@ function App() {
       if (ny < 1800 || ny > 2200) return;
       setCursorDateStr(nextStr);
       setIsAutoTravel(false);
-      setClimateOverride('auto');
     },
     [anchorDate, cursorDateStr, stepMonths]
   );
@@ -2279,7 +2263,6 @@ function App() {
       if (ny < 1800 || ny > 2200) return;
       setCursorDateStr(nextStr);
       setIsAutoTravel(false);
-      setClimateOverride('auto');
     },
     [anchorDate, viewCycleNum, stepMonths]
   );
@@ -2306,7 +2289,6 @@ function App() {
       return next;
     });
     setActiveId(saved.id);
-    setClimateOverride('auto');
     setShowFormModal(false);
     setEditingPerson(null);
   };
@@ -2438,7 +2420,7 @@ function App() {
                 </div>
               </div>
 
-              {/* 모바일 펼침 메뉴 (기능 버튼 + 기후 프리셋) */}
+              {/* 모바일 펼침 메뉴 (기능 버튼) */}
               {mobileMenuOpen && (
                 <div className="p-3 rounded-2xl bg-slate-950/90 border border-white/15 backdrop-blur-lg shadow-2xl space-y-2.5 max-h-[60dvh] overflow-y-auto scroll-touch-y">
                   <div className="grid grid-cols-2 gap-1.5">
@@ -2480,28 +2462,6 @@ function App() {
                     >
                       {soundOn ? '🔊 자연음 ON' : '🔇 자연음'}
                     </button>
-                  </div>
-
-                  <div className="pt-2 border-t border-white/10">
-                    <div className="text-[10px] text-slate-400 font-bold mb-1.5">체감 기후 바로보기</div>
-                    <div className="grid grid-cols-3 gap-1">
-                      {Object.entries(CLIMATE_PRESETS).map(([key, item]) => (
-                        <button
-                          key={key}
-                          onClick={() => {
-                            setClimateOverride(key);
-                            setMobileMenuOpen(false);
-                          }}
-                          className={`px-2 py-1.5 rounded-lg text-[10px] font-bold transition ${
-                            climateOverride === key
-                              ? 'bg-sky-500 text-slate-950'
-                              : 'bg-slate-900 text-slate-200 border border-white/10'
-                          }`}
-                        >
-                          {item.label}
-                        </button>
-                      ))}
-                    </div>
                   </div>
                 </div>
               )}
@@ -2671,7 +2631,6 @@ function App() {
                               onClick={() => {
                                 setSelectedCandidateIdx(c.index);
                                 setAnchorDateOverride(null);
-                                setClimateOverride('auto');
                               }}
                               className={`px-1.5 py-0.5 rounded font-black ${
                                 isSelected ? 'bg-sky-400 text-slate-950' : 'bg-slate-800 text-slate-200'
@@ -2710,7 +2669,7 @@ function App() {
               )}
             </div>
           ) : (
-            /* PC 중단 좌·우 HUD (노트북 등 낮은 화면에서도 안 잘리게 min-h-0 적용) */
+            /* PC 중단 좌측 HUD (노트북 등 낮은 화면에서도 안 잘리게 min-h-0 적용) */
             <div className="flex flex-wrap items-end justify-between gap-3 my-auto min-h-0">
               {ageState && (
                 <div
@@ -2769,7 +2728,6 @@ function App() {
                               onClick={() => {
                                 setSelectedCandidateIdx(c.index);
                                 setAnchorDateOverride(null);
-                                setClimateOverride('auto');
                               }}
                               title="날짜는 유지한 채 이 후보 기준으로 비교"
                               className={`px-1.5 py-0.5 rounded font-black text-[11px] transition ${
@@ -2845,26 +2803,6 @@ function App() {
                   </div>
                 </div>
               )}
-
-              {/* 중단 우측: 체감 기후 바로보기 프리셋 */}
-              <div className="pointer-events-auto flex flex-col gap-1.5 p-2.5 rounded-2xl bg-slate-950/55 border border-white/15 backdrop-blur-md">
-                <div className="text-[10px] text-slate-300 font-bold px-1">체감 기후 바로보기</div>
-                <div className="flex flex-wrap sm:flex-col gap-1">
-                  {Object.entries(CLIMATE_PRESETS).map(([key, item]) => (
-                    <button
-                      key={key}
-                      onClick={() => setClimateOverride(key)}
-                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-left transition ${
-                        climateOverride === key
-                          ? 'bg-sky-500 text-slate-950'
-                          : 'bg-slate-900/70 text-slate-200 hover:bg-slate-800'
-                      }`}
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
             </div>
           )}
 
@@ -3092,7 +3030,6 @@ function App() {
           activeId={activePerson?.id}
           onSelect={(id) => {
             setActiveId(id);
-            setClimateOverride('auto');
           }}
           onEdit={(person) => {
             setShowLoadModal(false);
