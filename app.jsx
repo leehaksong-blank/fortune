@@ -667,7 +667,7 @@ const TERM_24_NAMES = [
   '입추', '처서', '백로', '추분', '한로', '상강',
   '입동', '소설', '대설', '동지', '소한', '대한',
 ];
-const TERM_BG_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp'];
+const TERM_BG_EXTENSIONS = ['webp', 'png', 'jpg', 'jpeg'];
 const termBgResolveCache = new Map(); // `${mode}_${termIdx}` -> Promise<string | null>
 
 function probeImageUrl(url) {
