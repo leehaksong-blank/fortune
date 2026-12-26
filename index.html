@@ -107,10 +107,16 @@
 <body>
   <div id="root"></div>
 
-  <!-- 2차: 자연순환 기산점(t₀) & 60년 24절기 엔진 (연구·수정용, import/export 금지) -->
-  <script src="./cycleEngine.js?v=10"></script>
+<!-- 1. 순수 JS 엔진 (순서 유지) -->
+<script src="./cycleEngine.js?v=2.0"></script>
+<script src="./sajuEngine.js?v=2.0"></script>
+<script src="./personDb.js?v=2.0"></script>
 
-  <!-- 1차: 만세력(8자) + 인물 DB + 파노라마 화면 UI (app.jsx) -->
-  <script type="text/babel" data-presets="react" src="./app.jsx?v=10"></script>
+<!-- 2. JSX 컴포넌트 (Babel 변환) -->
+<script type="text/babel" src="./panorama.jsx?v=2.0"></script>
+<script type="text/babel" src="./modals.jsx?v=2.0"></script>
+<script type="text/babel" src="./myeongriView.jsx?v=2.0"></script>
+<script type="text/babel" src="./cycleView.jsx?v=2.0"></script>
+<script type="text/babel" src="./app.jsx?v=2.0"></script>
 </body>
 </html>
