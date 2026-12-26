@@ -1,9 +1,10 @@
 /* ============================================================================
- * 운명 파노라마 v1.9 — 24절기 한글 파일명(01_입춘~24_대한) & 모바일 전용 배경 자동 인식
+ * 운명 파노라마 v1.10 — 24절기 한글 파일명(01_입춘~24_대한) & 모바일 전용 배경 자동 인식 + 24절기 해설 모달
  * - 1차 만세력 엔진: 태양 황경(Meeus 근사) 기반 12절기 입절, 진태양시(-30분), 야자시,
  *   4주 8자, 십신, 오행 분포, 10년 대운(순행/역행), 세운, 월운, 지지 충 판별
  * - 인물 DB: localStorage 저장/불러오기/수정/삭제 + JSON 내보내기/가져오기
  * - 시네마틱 2D 파노라마 캔버스: 사계절·체감온도·바람 물리·자연음 합성
+ * - 24절기 자연순환운명학 해설 모달: solar_terms_24.json 연동
  * ============================================================================ */
 
 const { useState, useEffect, useRef, useMemo, useCallback } = React;
@@ -1369,7 +1370,7 @@ function useAmbientSound(enabled, windSpeed) {
 }
 
 // ============================================================================
-// 5. 서브 UI 컴포넌트: 기둥 배지, 인물 입력 모달, 인물 불러오기 모달, 명식 상세 모달
+// 5. 서브 UI 컴포넌트: 기둥 배지, 인물 입력 모달, 인물 불러오기 모달, 명식 상세 모달, 24절기 해설 모달
 // ============================================================================
 function PillarMiniCard({ label, pillar }) {
   if (!pillar) {
@@ -2029,6 +2030,355 @@ function DetailModal({ person, saju, currentAge, selectedCandidateIdx, activeAnc
   );
 }
 
+function SolarTermGuideModal({
+  guideData,
+  loadError,
+  initialTermIdx,
+  activeTermIdx,
+  onJumpTerm,
+  onClose,
+}) {
+  const safeInitial = Number.isInteger(initialTermIdx) ? initialTermIdx : 0;
+  const [selectedIdx, setSelectedIdx] = useState(safeInitial);
+  const [activeTab, setActiveTab] = useState('detail'); // 'detail' | 'overview'
+
+  useEffect(() => {
+    setSelectedIdx(Number.isInteger(initialTermIdx) ? initialTermIdx : 0);
+  }, [initialTermIdx]);
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') onClose();
+      if (activeTab === 'detail' && e.key === 'ArrowLeft') {
+        setSelectedIdx((i) => (i + 23) % 24);
+      }
+      if (activeTab === 'detail' && e.key === 'ArrowRight') {
+        setSelectedIdx((i) => (i + 1) % 24);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeTab, onClose]);
+
+  const terms = guideData?.terms || [];
+  const overview = guideData?.meta?.overview || null;
+  const term = terms[selectedIdx] || null;
+  const seasonStyle =
+    TERM24_SEASON_STYLE[term?.season] || TERM24_SEASON_STYLE.spring;
+
+  return (
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-4"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-3xl rounded-2xl bg-slate-900/95 border border-white/15 shadow-2xl overflow-hidden flex flex-col max-h-[88dvh]"
+      >
+        {/* 모달 헤더 */}
+        <div className="flex items-center justify-between gap-2 px-5 py-3.5 border-b border-white/10">
+          <div className="flex items-center gap-2 min-w-0">
+            <h2 className="text-sm sm:text-base font-black text-white truncate">
+              📖 {guideData?.meta?.title || '24절기 자연순환운명학 해설'}
+            </h2>
+            <div className="flex items-center gap-1 ml-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => setActiveTab('detail')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
+                  activeTab === 'detail'
+                    ? 'bg-sky-400 text-slate-950'
+                    : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                }`}
+              >
+                절기별 해설
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('overview')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
+                  activeTab === 'overview'
+                    ? 'bg-sky-400 text-slate-950'
+                    : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                }`}
+              >
+                순환 구조
+              </button>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-slate-400 hover:text-white text-lg px-1"
+          >
+            ✕
+          </button>
+        </div>
+
+        {/* 로딩 / 에러 처리 */}
+        {!guideData ? (
+          <div className="p-8 text-center text-xs text-slate-300">
+            {loadError ? (
+              <div className="space-y-2">
+                <div className="text-rose-300 font-bold">
+                  solar_terms_24.json 파일을 불러오지 못했습니다.
+                </div>
+                <p className="text-slate-400">
+                  index.html과 같은 폴더에 <code>solar_terms_24.json</code>을 두고 로컬 서버(또는 배포 환경)에서 열어주세요.
+                </p>
+              </div>
+            ) : (
+              '24절기 해설 데이터를 불러오는 중...'
+            )}
+          </div>
+        ) : activeTab === 'overview' && overview ? (
+          /* 탭 2: 60년·360년 순환 구조 개요 */
+          <div className="p-5 overflow-y-auto scroll-touch-y space-y-4 flex-1 min-h-0 text-xs text-slate-200">
+            <div className="p-4 rounded-xl bg-slate-950/70 border border-white/10 space-y-2">
+              <div className="text-xs font-bold text-sky-300">다층 순환 원리</div>
+              <p className="leading-relaxed text-slate-300">{overview.multiLayerCycle}</p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="p-3.5 rounded-xl bg-emerald-950/30 border border-emerald-500/25 space-y-1.5">
+                <div className="font-bold text-emerald-300">정신의 계절 (봄·여름)</div>
+                <p className="text-slate-300 leading-relaxed">{overview.halfCycleSplit?.springSummer}</p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-amber-950/30 border border-amber-500/25 space-y-1.5">
+                <div className="font-bold text-amber-300">물질의 계절 (가을·겨울)</div>
+                <p className="text-slate-300 leading-relaxed">{overview.halfCycleSplit?.autumnWinter}</p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-sky-950/30 border border-sky-500/25 space-y-1">
+                <div className="font-bold text-sky-300">호운(好運) 30년</div>
+                <p className="text-slate-200">{overview.halfCycleSplit?.goodLuck30Years}</p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-slate-950/70 border border-white/10 space-y-1">
+                <div className="font-bold text-slate-300">비운(非運)·침잠 30년</div>
+                <p className="text-slate-300">{overview.halfCycleSplit?.quiet30Years}</p>
+              </div>
+            </div>
+
+            <div className="p-4 rounded-xl bg-slate-950/70 border border-white/10 space-y-2.5">
+              <div className="font-bold text-white">4대 축 (입춘 · 입하 · 입추 · 입동)</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {overview.fourAxes?.map((ax) => (
+                  <div key={ax.term} className="p-2.5 rounded-lg bg-slate-900 border border-white/10">
+                    <div className="font-bold text-sky-300">
+                      {ax.term}({ax.hanja}) · +{ax.offsetYears}년
+                    </div>
+                    <div className="text-[11px] text-slate-300 mt-0.5">{ax.role}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="p-4 rounded-xl bg-slate-950/70 border border-white/10 space-y-2">
+                <div className="font-bold text-white">주요 대칭 및 극점 (Pivot Point)</div>
+                <ul className="space-y-1.5 text-[11px] text-slate-300">
+                  {overview.pivotPoints?.map((p) => (
+                    <li key={p.axis}>
+                      <b className="text-slate-100">{p.axis}:</b> {p.pair}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+              <div className="p-4 rounded-xl bg-slate-950/70 border border-white/10 space-y-2">
+                <div className="font-bold text-white">생산·성장 4단계</div>
+                <ul className="space-y-1.5 text-[11px] text-slate-300">
+                  {overview.productionStages?.map((st) => (
+                    <li key={st.stage}>
+                      <b className="text-amber-300">{st.stage}:</b> {st.range}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          </div>
+        ) : (
+          /* 탭 1: 24절기 개별 해설 */
+          <>
+            {/* 상단 24절기 빠른 선택 바 */}
+            <div className="px-4 py-2.5 border-b border-white/10 bg-slate-950/60 space-y-1.5">
+              <div className="grid grid-cols-6 sm:grid-cols-12 gap-1">
+                {terms.map((t) => {
+                  const st = TERM24_SEASON_STYLE[t.season] || TERM24_SEASON_STYLE.spring;
+                  const isSel = t.idx === selectedIdx;
+                  const isCurrent = t.idx === activeTermIdx;
+                  return (
+                    <button
+                      key={t.idx}
+                      type="button"
+                      onClick={() => setSelectedIdx(t.idx)}
+                      className={`relative py-1 px-1 rounded-md border text-[10px] font-bold transition cursor-pointer ${
+                        isSel ? st.active : st.idle
+                      }`}
+                    >
+                      {t.name}
+                      {isCurrent && (
+                        <span
+                          title="현재 파노라마 위치"
+                          className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-white ring-1 ring-slate-950"
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 본문 스크롤 영역 */}
+            {term && (
+              <div className="p-5 overflow-y-auto scroll-touch-y space-y-4 flex-1 min-h-0">
+                {/* 절기 타이틀 카드 */}
+                <div className="p-4 rounded-xl bg-slate-950/75 border border-white/10 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className={`px-2 py-0.5 rounded-full border text-[11px] font-bold ${seasonStyle.badge}`}>
+                        {term.seasonKo} · {term.order}/24
+                      </span>
+                      <h3 className="text-lg sm:text-xl font-black text-white">
+                        {term.name} <span className="text-sm font-semibold text-slate-300">({term.hanja})</span>
+                      </h3>
+                      <span className="text-xs text-slate-400">
+                        +{term.offsetYears}년 · {term.approxDate}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedIdx((i) => (i + 23) % 24)}
+                        className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200"
+                        title="이전 절기 (←)"
+                      >
+                        ◀
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedIdx((i) => (i + 1) % 24)}
+                        className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200"
+                        title="다음 절기 (→)"
+                      >
+                        ▶
+                      </button>
+                      {onJumpTerm && selectedIdx !== activeTermIdx && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onJumpTerm(selectedIdx);
+                            onClose();
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold"
+                        >
+                          이 절기로 이동
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <p className="text-sm font-semibold text-sky-200 leading-relaxed">
+                    {term.oneLineSummary}
+                  </p>
+
+                  {/* 배지 & 키워드 */}
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    {term.isGoodLuck && (
+                      <span className="px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[10px] font-bold">
+                        ✨ 호운(好運) 30년 구간
+                      </span>
+                    )}
+                    {term.noblePerson && (
+                      <span className="px-2 py-0.5 rounded-full bg-violet-500/25 border border-violet-400/50 text-violet-200 text-[10px] font-bold">
+                        🌟 {term.noblePerson}
+                      </span>
+                    )}
+                    {term.keywords?.map((kw) => (
+                      <span
+                        key={kw}
+                        className="px-2 py-0.5 rounded-md bg-slate-800/90 border border-white/10 text-slate-300 text-[10px]"
+                      >
+                        #{kw}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 섹션 1: 자연순환 핵심 포인트 (spedy77) */}
+                {term.spedy77?.points?.length > 0 && (
+                  <div className="p-4 rounded-xl bg-slate-950/60 border border-white/10 space-y-2">
+                    <div className="text-xs font-bold text-emerald-300">🌱 60년 순환 핵심 포인트</div>
+                    <ul className="space-y-1.5 text-xs text-slate-200 leading-relaxed list-disc pl-4">
+                      {term.spedy77.points.map((pt, i) => (
+                        <li key={i}>{pt}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {/* 섹션 2: 호호당 자연·계절 이미지 & 운명학적 해석 */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {term.hohodang?.coreConcept?.length > 0 && (
+                    <div className="p-4 rounded-xl bg-slate-950/60 border border-white/10 space-y-2">
+                      <div className="text-xs font-bold text-sky-300">🌤️ 자연 · 계절 이미지</div>
+                      <ul className="space-y-1.5 text-xs text-slate-300 leading-relaxed list-disc pl-4">
+                        {term.hohodang.coreConcept.map((item, i) => (
+                          <li key={i}>{item}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {term.hohodang?.fateInterpretation?.length > 0 && (
+                    <div className="p-4 rounded-xl bg-slate-950/60 border border-white/10 space-y-2">
+                      <div className="text-xs font-bold text-amber-300">🧭 자연순환운명학 해석</div>
+                      <ul className="space-y-1.5 text-xs text-slate-300 leading-relaxed list-disc pl-4">
+                        {term.hohodang.fateInterpretation.map((item, i) => (
+                          <li key={i}>{item}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+
+                {/* 섹션 3: 국운 · 경제 · 증시 사례 */}
+                {term.hohodang?.macroContext?.length > 0 && (
+                  <div className="p-4 rounded-xl bg-slate-950/60 border border-white/10 space-y-2">
+                    <div className="text-xs font-bold text-rose-300">🌏 국운 · 경제 · 증시 사례</div>
+                    <ul className="space-y-1.5 text-xs text-slate-300 leading-relaxed list-disc pl-4">
+                      {term.hohodang.macroContext.map((item, i) => (
+                        <li key={i}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {/* 섹션 4: 대표 인용구 */}
+                {term.hohodang?.quotes?.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-xs font-bold text-slate-300 px-1">💬 대표 인용구</div>
+                    {term.hohodang.quotes.map((q, i) => (
+                      <blockquote
+                        key={i}
+                        className="p-3.5 rounded-xl bg-slate-800/60 border-l-2 border-sky-400 text-xs text-slate-200 leading-relaxed"
+                      >
+                        <p>“{q.text}”</p>
+                        <footer className="mt-1.5 text-[10px] text-slate-400">
+                          — [{q.date}] {q.title}
+                        </footer>
+                      </blockquote>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 // ============================================================================
 // 6. 메인 앱 (App)
 // ============================================================================
@@ -2056,6 +2406,24 @@ function App() {
   const [editingPerson, setEditingPerson] = useState(null);
   const [showLoadModal, setShowLoadModal] = useState(false);
   const [showDetailModal, setShowDetailModal] = useState(false);
+
+  // 24절기 해설 JSON 상태
+  const [termsGuide, setTermsGuide] = useState(null);
+  const [termsGuideError, setTermsGuideError] = useState(false);
+  const [showTermGuideModal, setShowTermGuideModal] = useState(false);
+
+  useEffect(() => {
+    fetch('./solar_terms_24.json')
+      .then((res) => {
+        if (!res.ok) throw new Error('JSON load failed');
+        return res.json();
+      })
+      .then((json) => {
+        setTermsGuide(json);
+        setTermsGuideError(false);
+      })
+      .catch(() => setTermsGuideError(true));
+  }, []);
 
   const activePerson = useMemo(
     () => people.find((p) => p.id === activeId) || people[0],
@@ -2453,8 +2821,17 @@ function App() {
                       📊 명식 상세
                     </button>
                     <button
+                      onClick={() => {
+                        setShowTermGuideModal(true);
+                        setMobileMenuOpen(false);
+                      }}
+                      className="px-3 py-2 rounded-xl bg-slate-800 border border-white/15 text-white text-xs font-bold"
+                    >
+                      📖 24절기 해설
+                    </button>
+                    <button
                       onClick={() => setSoundOn((v) => !v)}
-                      className={`px-3 py-2 rounded-xl border text-xs font-bold ${
+                      className={`col-span-2 px-3 py-2 rounded-xl border text-xs font-bold ${
                         soundOn
                           ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100'
                           : 'bg-slate-800 border-white/15 text-slate-200'
@@ -2515,6 +2892,12 @@ function App() {
                   className="px-3.5 py-2 rounded-xl bg-slate-950/65 hover:bg-slate-900/90 border border-white/20 text-white text-xs font-bold backdrop-blur-md"
                 >
                   📊 명식 상세
+                </button>
+                <button
+                  onClick={() => setShowTermGuideModal(true)}
+                  className="px-3.5 py-2 rounded-xl bg-slate-950/65 hover:bg-slate-900/90 border border-white/20 text-white text-xs font-bold backdrop-blur-md"
+                >
+                  📖 24절기 해설
                 </button>
                 <button
                   onClick={() => setSoundOn((v) => !v)}
@@ -3056,6 +3439,17 @@ function App() {
           onSelectAnchorYear={handleSelectAnchorYear}
           onJumpAge={handleJumpAge}
           onClose={() => setShowDetailModal(false)}
+        />
+      )}
+
+      {showTermGuideModal && (
+        <SolarTermGuideModal
+          guideData={termsGuide}
+          loadError={termsGuideError}
+          initialTermIdx={activeTermIdx}
+          activeTermIdx={activeTermIdx}
+          onJumpTerm={handleJumpTerm24}
+          onClose={() => setShowTermGuideModal(false)}
         />
       )}
     </div>
